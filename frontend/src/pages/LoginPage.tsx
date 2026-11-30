@@ -3,6 +3,7 @@ import { api } from "../api";
 import { Logo } from "../components";
 import type { AuthStatus } from "../types";
 import { t } from "../i18n";
+import { rememberLocation } from "../returnLocation";
 
 export default function LoginPage({
   onAuthenticated,
@@ -41,7 +42,7 @@ export default function LoginPage({
           <Logo size={54} />
           <h1 id="login-title">tankarr</h1>
         </div>
-        {oidcLoginUrl ? <a className="btn btn-primary login-submit" href={oidcLoginUrl}>{t("Sign in with OpenID Connect")}</a> : null}
+        {oidcLoginUrl ? <a className="btn btn-primary login-submit" href={oidcLoginUrl} onClick={() => rememberLocation()}>{t("Sign in with OpenID Connect")}</a> : null}
         {localLoginEnabled ? (
           <form onSubmit={(event) => void submit(event)}>
             <div className="form-row">

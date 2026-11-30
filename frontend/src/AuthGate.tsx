@@ -5,6 +5,7 @@ import { Logo } from "./components";
 import LoginPage from "./pages/LoginPage";
 import type { AuthStatus } from "./types";
 import { t } from "./i18n";
+import { restoreLocation } from "./returnLocation";
 
 export default function AuthGate() {
   const [status, setStatus] = useState<AuthStatus | null>(null);
@@ -30,6 +31,18 @@ export default function AuthGate() {
     return () =>
       window.removeEventListener("tankarr:authentication-required", authenticationRequired);
   }, [refresh]);
+
+  // After an OpenID Connect round trip the page reopens without its route: put it back once signed in.
+  const appVisible =
+    status !== null &&
+    !(
+      status.configured &&
+      (status.method === "forms" || status.method === "external") &&
+      !status.authenticated
+    );
+  useEffect(() => {
+    if (appVisible) restoreLocation();
+  }, [appVisible]);
 
   const logout = async () => {
     await api.logout();
