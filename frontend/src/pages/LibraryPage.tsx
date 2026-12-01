@@ -20,6 +20,7 @@ import { libraryStatus, publicationStatus, seriesCounts } from "../seriesStatus"
 import type { Manga } from "../types";
 import { workYears } from "../workYears";
 import { t, tn } from "../i18n";
+import { languageOptions, readLanguageFilter, saveLanguageFilter } from "../libraryLanguage";
 
 type SortKey = "title" | "author" | "year" | "added";
 type SortDirection = "asc" | "desc";
@@ -107,6 +108,7 @@ export default function LibraryPage() {
   const [librarySort, setLibrarySort] = useState<LibrarySortState>(readLibrarySort);
   const [statusFilters, setStatusFilters] = useState<LibraryFilterState>(readLibraryFilters);
   const [filter, setFilter] = useState("");
+  const [languageFilter, setLanguageFilter] = useState(readLanguageFilter);
   const deferredFilter = useDeferredValue(filter);
   const [busy, setBusy] = useState(false);
   const [page, setPage] = useState(1);
@@ -121,8 +123,10 @@ export default function LibraryPage() {
     added: Date.parse(manga.created_at),
     publication: publicationStatus(manga).key,
     availability: libraryStatus(manga).key,
+    language: manga.preferred_language || "",
     text: normalizeSearch([manga.title, ...mangaAuthors(manga), ...(manga.metadata?.alternate_titles ?? [])].join(" ")),
   })), [library]);
+  const languages = useMemo(() => languageOptions(indexedLibrary), [indexedLibrary]);
   const availableStatusFilters = useMemo(() => {
     const publication = new Set<PublicationFilter>();
     const availability = new Set<AvailabilityFilter>();
@@ -153,6 +157,14 @@ export default function LibraryPage() {
         : { publication, availability };
     });
   }, [library, availableStatusFilters]);
+
+  useEffect(() => {
+    if (library !== null && languageFilter && !languages.some(({ code }) => code === languageFilter)) {
+      setLanguageFilter("");
+    }
+  }, [library, languageFilter, languages]);
+
+  useEffect(() => saveLanguageFilter(languageFilter), [languageFilter]);
 
   useEffect(() => {
     try {
@@ -205,13 +217,14 @@ export default function LibraryPage() {
     return sortedLibrary.filter((item) =>
       (statusFilters.publication === "all" || item.publication === statusFilters.publication) &&
       (statusFilters.availability === "all" || item.availability === statusFilters.availability) &&
+      (!languageFilter || item.language === languageFilter) &&
       (!textFilter || item.text.includes(textFilter)),
     ).map((item) => item.manga);
-  }, [sortedLibrary, deferredFilter, statusFilters]);
+  }, [sortedLibrary, deferredFilter, statusFilters, languageFilter]);
 
   useEffect(() => {
     setPage(1);
-  }, [deferredFilter, sort, sortDirection, statusFilters]);
+  }, [deferredFilter, sort, sortDirection, statusFilters, languageFilter]);
 
   useEffect(() => {
     const lastPage = Math.max(1, Math.ceil(items.length / LIBRARY_PAGE_SIZE));
@@ -301,6 +314,21 @@ export default function LibraryPage() {
               <option value="missing">{t("Library: Missing")}</option>
             ) : null}
           </select>
+          {languages.length > 1 ? (
+            <select
+              className="input"
+              value={languageFilter}
+              aria-label={t("Filter library by language")}
+              onChange={(event) => setLanguageFilter(event.target.value)}
+            >
+              <option value="">{t("Language: All")}</option>
+              {languages.map(({ code, count }) => (
+                <option key={code} value={code}>
+                  {languageName(code)} ({count})
+                </option>
+              ))}
+            </select>
+          ) : null}
           <select
             className="input"
             value={sort}
@@ -344,11 +372,11 @@ export default function LibraryPage() {
         <EmptyState
           icon="library"
           title={
-            filter || hasStatusFilter
+            filter || hasStatusFilter || languageFilter
               ? t("No series match the filter")
               : t("Your library is empty")
           }
-          hint={filter || hasStatusFilter ? undefined : <EmptyLibraryHint />}
+          hint={filter || hasStatusFilter || languageFilter ? undefined : <EmptyLibraryHint />}
         />
       ) : (
         <>
