@@ -3,6 +3,8 @@ from __future__ import annotations
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from tankarr.series_category import series_category
+
 TERMINAL_STATUSES = frozenset(
     {
         "ended",
@@ -312,6 +314,7 @@ def decorate_series_summary(
     chapter_index: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     manga["publication"] = publication_summary(manga, metadata)
+    manga["category"] = series_category(manga, metadata)
     count_input = manga
     if chapter_index is not None and chapter_index.get("unit") == "volume":
         books = [

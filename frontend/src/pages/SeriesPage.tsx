@@ -36,6 +36,7 @@ import {
 } from "../components";
 import { countNoun, libraryStatus, publicationStatus, seriesCounts } from "../seriesStatus";
 import { workYears } from "../workYears";
+import { categoryLabel, seriesCategory } from "../seriesCategory";
 import type {
   CanonicalMetadata,
   ArtworkSelection,
@@ -600,7 +601,11 @@ export default function SeriesPage({ id }: { id: string }) {
               <StatusPill kind={publication.kind} title={publication.title}>
                 {publication.label}
               </StatusPill>
-              {enriched?.classification?.kind && enriched.classification.kind !== "unknown" ? (
+              {seriesCategory(manga) !== "unknown" ? (
+                <StatusPill kind="muted" title={enriched?.classification?.reason}>
+                  {categoryLabel(seriesCategory(manga))}
+                </StatusPill>
+              ) : enriched?.classification?.kind && enriched.classification.kind !== "unknown" ? (
                 <StatusPill kind="muted" title={enriched.classification.reason}>
                   {humanize(enriched.classification.kind)}
                   {enriched.classification.subtype &&

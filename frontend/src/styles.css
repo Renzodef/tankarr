@@ -1185,6 +1185,23 @@ select.input option {
   border-radius: 3px;
 }
 
+.poster-category {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  /* Leaves room for the monitored ribbon in the top-left corner. */
+  max-width: calc(100% - 44px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: rgba(0, 0, 0, 0.72);
+  color: #ddd;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 3px;
+}
+
 .poster-meta {
   /* The title reads first and whole: the counts name two units now
      ("48 / 48 books · 308 chapters") and on one line they left nothing

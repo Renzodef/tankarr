@@ -4,7 +4,7 @@ import { AppActionsContext } from "../components";
 import type { Manga } from "../types";
 import LibraryPage from "./LibraryPage";
 
-const series = (id: string, title: string, language: string) =>
+const series = (id: string, title: string, language: string, category?: string) =>
   ({
     id,
     title,
@@ -20,12 +20,13 @@ const series = (id: string, title: string, language: string) =>
     status: "unknown",
     downloaded_count: 0,
     missing_count: 0,
+    category,
   }) as unknown as Manga;
 
 const rows = [
-  series("a", "Alpha story", "en"),
-  series("b", "Beta story", "it"),
-  series("c", "Gamma story", "en"),
+  series("a", "Alpha story", "en", "manga"),
+  series("b", "Beta story", "it", "fumetto"),
+  series("c", "Gamma story", "en", "manga"),
 ];
 
 vi.mock("../useLibrary", () => ({
@@ -70,4 +71,43 @@ it("remembers the chosen language between visits", () => {
   renderPage();
   expect(titles()).toEqual(["Beta story"]);
   expect((screen.getByRole("combobox", { name: "Filter library by language" }) as HTMLSelectElement).value).toBe("it");
+});
+
+it("filters the library by category and labels each cover", () => {
+  renderPage();
+  const category = screen.getByRole("combobox", { name: "Filter library by category" });
+  expect(Array.from((category as HTMLSelectElement).options).map((option) => option.textContent)).toEqual([
+    "All categories",
+    "Manga (2)",
+    "Fumetto (1)",
+  ]);
+  expect(Array.from(document.querySelectorAll(".poster-category")).map((node) => node.textContent)).toEqual([
+    "Manga",
+    "Fumetto",
+    "Manga",
+  ]);
+
+  fireEvent.change(category, { target: { value: "fumetto" } });
+  expect(titles()).toEqual(["Beta story"]);
+  expect(window.localStorage.getItem("tankarr.library.category.v1")).toBe("fumetto");
+
+  fireEvent.change(screen.getByRole("combobox", { name: "Filter library by language" }), { target: { value: "en" } });
+  expect(titles()).toEqual([]);
+
+  fireEvent.change(category, { target: { value: "" } });
+  expect(titles()).toEqual(["Alpha story", "Gamma story"]);
+  expect(window.localStorage.getItem("tankarr.library.category.v1")).toBeNull();
+});
+
+it("remembers the chosen category and drops one the library no longer has", () => {
+  window.localStorage.setItem("tankarr.library.category.v1", "manga");
+  renderPage();
+  expect(titles()).toEqual(["Alpha story", "Gamma story"]);
+  cleanup();
+
+  window.localStorage.setItem("tankarr.library.category.v1", "manhwa");
+  renderPage();
+  expect(titles()).toEqual(["Alpha story", "Beta story", "Gamma story"]);
+  expect((screen.getByRole("combobox", { name: "Filter library by category" }) as HTMLSelectElement).value).toBe("");
+  expect(window.localStorage.getItem("tankarr.library.category.v1")).toBeNull();
 });
