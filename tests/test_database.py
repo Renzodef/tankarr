@@ -1501,7 +1501,7 @@ def test_a_source_that_keeps_failing_is_tried_last(tmp_path: Path):
     assert database.demoted_sources("m1") == frozenset()
 
 
-def test_discovery_names_the_slot_not_the_release(tmp_path: Path):
+def test_discovery_names_the_slot_not_the_release(tmp_path: Path, monkeypatch):
     """Discovery hands back the releases it just saw.
 
     Queueing exactly those would give the slot to whichever source published
@@ -1525,30 +1525,44 @@ def test_discovery_names_the_slot_not_the_release(tmp_path: Path):
         "m1",
         [
             {
-                "id": f"{source}-1",
+                "id": f"{source}-{chapter}",
                 "manga_id": "m1",
                 "volume": None,
-                "chapter": "1",
-                "title": "Chapter 1",
+                "chapter": str(chapter),
+                "title": f"Chapter {chapter}",
                 "language": "en",
                 "provider": "suwayomi",
                 "source_key": f"suwayomi:{index}",
                 "source_name": source,
                 "groups": [],
                 "publish_at": f"2024-01-0{index}T00:00:00+00:00",
-                "source_url": f"https://{source}.test/1",
+                "source_url": f"https://{source}.test/{chapter}",
                 "pages": 20,
             }
             for index, source in enumerate(("healthy", "failing"), start=1)
+            for chapter in range(1, 4)
         ],
     )
     for _ in range(database.SOURCE_DEMOTION_FAILURES):
         database.record_source_failure("m1", "suwayomi:2", reason="500")
 
-    # Discovery saw only the failing source's release this cycle.
-    candidates = database.preferred_download_candidates("m1", ["failing-1"])
+    list_chapters = database.list_chapters
+    full_reads = 0
 
-    assert [item["id"] for item in candidates] == ["healthy-1"]
+    def track_full_reads(*args, **kwargs):
+        nonlocal full_reads
+        full_reads += 1
+        return list_chapters(*args, **kwargs)
+
+    monkeypatch.setattr(database, "list_chapters", track_full_reads)
+
+    # Discovery saw two slots from the failing source, not the third slot.
+    candidates = database.preferred_download_candidates(
+        "m1", ["failing-1", "failing-2"]
+    )
+
+    assert [item["id"] for item in candidates] == ["healthy-1", "healthy-2"]
+    assert full_reads == 0
 
 
 def test_repeated_transient_failures_demote_a_source(tmp_path: Path):
