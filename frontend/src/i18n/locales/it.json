@@ -1944,5 +1944,14 @@
   "Creator names do not open an author page yet.": "I nomi degli autori non aprono ancora una pagina autore.",
   "The title looks like {detected}, but the series is kept in {language}: rename it.": "Il titolo sembra in {detected}, ma la serie è in {language}: rinominala.",
   "p.": "p.",
-  "Some pages still carry a translation strip at the bottom: {where}.": "Alcune pagine hanno ancora la striscia di traduzione in fondo: {where}."
+  "Some pages still carry a translation strip at the bottom: {where}.": "Alcune pagine hanno ancora la striscia di traduzione in fondo: {where}.",
+  "Torrents added by hand": "Torrent aggiunti a mano",
+  "Torrent adopted: it now appears in the queue.": "Torrent adottato: ora compare nella coda.",
+  "Series for {name}": "Serie per {name}",
+  "Choose a series…": "Scegli una serie…",
+  "Adopt": "Adotta",
+  "{count} torrents in Tankarr's qBittorrent category were not added by Tankarr. Choose their series to track them here and import them like any other download.": {
+    "one": "{count} torrent nella categoria qBittorrent di Tankarr non è stato aggiunto da Tankarr. Scegli la sua serie per seguirlo qui e importarlo come ogni altro download.",
+    "other": "{count} torrent nella categoria qBittorrent di Tankarr non sono stati aggiunti da Tankarr. Scegli la loro serie per seguirli qui e importarli come ogni altro download."
+  }
 }

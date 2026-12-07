@@ -119,6 +119,7 @@ from tankarr.models import (
     ReadOnlyJobRequest,
     ReadOnlyLibraryRootRequest,
     RenameMangaRequest,
+    TorrentAdoptRequest,
     TorrentGrabRequest,
     TorrentImportRequest,
     UpdateMangaRequest,
@@ -4218,6 +4219,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         return [_public_torrent_download(download, settings) for download in downloads]
 
+    @app.get("/api/torrents/foreign")
+    async def list_foreign_torrents():
+        """Torrents in Tankarr's qBittorrent category that it does not track."""
+
+        try:
+            return await torrents.foreign_torrents()
+        except QBitTorrentError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=redact_secrets(f"Unable to read qBittorrent: {exc}"),
+            ) from exc
+
+    @app.post("/api/torrents/foreign/{info_hash}/adopt", status_code=201)
+    async def adopt_foreign_torrent(info_hash: str, request: TorrentAdoptRequest):
+        try:
+            download = await torrents.adopt(info_hash, request.manga_id)
+            return _public_torrent_download(download, settings)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Manga not found") from exc
+        except RecoveryBlocked as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except QBitTorrentError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
     @app.post("/api/torrents/{download_id}/import")
     async def import_torrent_download(download_id: int, request: TorrentImportRequest):
         try:
@@ -4601,10 +4630,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         "did not add"
                     ),
                     "detail": (
-                        "They are never removed by Tankarr. Move them to another "
-                        "category or delete them in qBittorrent: "
+                        "They are never removed by Tankarr. Adopt them into a "
+                        "series under Activity, or move them to another category "
+                        "or delete them in qBittorrent: "
                         + ", ".join(sweep.get("foreign_names") or [])
                     )[:400],
+                    "href": "#/activity",
                 }
             )
         for name, path in (

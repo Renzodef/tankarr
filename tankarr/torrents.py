@@ -27,7 +27,8 @@ from tankarr.release_kind import classify_release
 from tankarr.sabnzbd import SABnzbdError
 from tankarr.series_unit import is_volume_release, normalize_series_unit
 from tankarr.service import ExternalImportConflict, TankarrService
-from tankarr.torrent_sources import TORRENT_IMPORT_PROVIDERS
+from tankarr.torrent_sources import ADOPTED_PROVIDER, TORRENT_IMPORT_PROVIDERS
+from tankarr.torrent_utils import release_number_hints
 
 POLLABLE_STATUSES = (
     "adding",
@@ -426,6 +427,108 @@ class TorrentManager:
             "foreign_names": sorted(foreign)[:20],
         }
         return {"seen": len(torrents), "removed": len(removed), "foreign": len(foreign)}
+
+    async def foreign_torrents(self) -> list[dict[str, Any]]:
+        """Torrents in Tankarr's category that no job references.
+
+        A person who found a release on an indexer by hand may add it to the
+        client in Tankarr's category; it appears here until it is adopted
+        into a series or moved out of the category. Torrents Tankarr added
+        itself and later dropped are left to the orphan sweep.
+        """
+
+        if not self.qbittorrent.configured:
+            return []
+        torrents = await self.qbittorrent.list_category_torrents()
+        hashes = [str(item.get("hash") or "").casefold() for item in torrents]
+        referenced = self.database.torrent_hashes_with_job(hashes)
+        ours = self.database.torrent_hashes_added_by_tankarr(hashes)
+        found: list[dict[str, Any]] = []
+        for item, info_hash in zip(torrents, hashes, strict=True):
+            if not info_hash or info_hash in referenced or info_hash in ours:
+                continue
+            volume, chapter = release_number_hints(str(item.get("name") or ""))
+            found.append(
+                {
+                    "info_hash": info_hash,
+                    "name": str(item.get("name") or info_hash),
+                    "size_bytes": int(item.get("total_size") or item.get("size") or 0),
+                    "progress": float(item.get("progress") or 0),
+                    "state": str(item.get("state") or ""),
+                    "added_on": int(item.get("added_on") or 0) or None,
+                    "volume_hint": volume,
+                    "chapter_hint": chapter,
+                }
+            )
+        return sorted(found, key=lambda entry: entry["name"].casefold())
+
+    async def adopt(self, info_hash: str, manga_id: str) -> dict[str, Any]:
+        """Track a torrent a person added by hand as a download of a series.
+
+        The torrent must already sit in Tankarr's category: the operator
+        chooses what Tankarr may touch, Tankarr never moves torrents between
+        categories. From here the job follows the usual path: progress in
+        Activity, the import checks and the completed-torrent action.
+        """
+
+        self.service.assert_mutations_allowed()
+        if not self.qbittorrent.configured:
+            raise ValueError("qBittorrent is not configured")
+        normalized = str(info_hash or "").strip().casefold()
+        if len(normalized) != 40 or any(
+            character not in "0123456789abcdef" for character in normalized
+        ):
+            raise ValueError("Enter the torrent's 40-character info hash")
+        manga = self.database.get_manga(manga_id)
+        if manga["preferred_language"] != "en":
+            raise ValueError(
+                "Adopted torrents import into series with the English language profile"
+            )
+        async with self._operation_lock:
+            if self.database.torrent_hashes_with_job([normalized]):
+                raise ValueError("Tankarr already tracks this torrent")
+            current = await self.qbittorrent.torrent_info(normalized)
+            if current is None:
+                raise ValueError("qBittorrent does not have this torrent")
+            if str(current.get("category") or "") != self.settings.qbittorrent_category:
+                raise ValueError(
+                    "Move the torrent to the "
+                    f"{self.settings.qbittorrent_category!r} category in "
+                    "qBittorrent first"
+                )
+            # The title comes from the client, never from the request: the
+            # hash in the URL is only an identifier.
+            name = str(current.get("name") or "").strip() or "Unnamed torrent"
+            volume, chapter = release_number_hints(name)
+            job = self.database.create_torrent_download(
+                manga_id,
+                {
+                    "id": normalized,
+                    "provider": ADOPTED_PROVIDER,
+                    "title": name,
+                    "language": "en",
+                    "category": "Added to qBittorrent by hand",
+                    "size_bytes": int(
+                        current.get("total_size") or current.get("size") or 0
+                    ),
+                    "info_hash": normalized,
+                    "publish_at": None,
+                    "source_url": "",
+                    "torrent_url": "",
+                    "volume": volume,
+                    "chapter": chapter,
+                },
+            )
+            sweep = self.last_orphan_sweep
+            if sweep and sweep.get("foreign"):
+                # The health alert counts foreign torrents from the last
+                # sweep; this one is no longer foreign.
+                names = [
+                    item for item in sweep.get("foreign_names") or [] if item != name
+                ]
+                sweep["foreign"] = max(0, int(sweep["foreign"]) - 1)
+                sweep["foreign_names"] = names
+            return self._record_qbit_state(job, current)
 
     def status(self) -> dict[str, Any]:
         source_status = {
@@ -1590,4 +1693,9 @@ class TorrentManager:
                     expected_hash=info_hash,
                 )
             return
+        if provider == ADOPTED_PROVIDER:
+            raise ValueError(
+                "This torrent was added to qBittorrent by hand: add it again in "
+                "Tankarr's category, then retry"
+            )
         raise ValueError("Unsupported torrent release provider")

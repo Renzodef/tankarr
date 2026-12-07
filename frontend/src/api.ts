@@ -66,6 +66,7 @@ import type {
   SuwayomiSourceTest,
   SystemStatus,
   TorrentDownload,
+  ForeignTorrent,
   WantedEntry,
   WantedSearchResult,
   MonitorStatus,
@@ -577,6 +578,12 @@ export const api = {
         selected_paths: options.selectedPaths ?? null,
         assigned: options.assigned ?? null,
       }),
+    }),
+  foreignTorrents: () => request<ForeignTorrent[]>("/api/torrents/foreign"),
+  adoptForeignTorrent: (infoHash: string, mangaId: string) =>
+    request<TorrentDownload>(`/api/torrents/foreign/${encodeURIComponent(infoHash)}/adopt`, {
+      method: "POST",
+      body: JSON.stringify({ manga_id: mangaId }),
     }),
   retryTorrent: (downloadId: number) =>
     request<TorrentDownload>(`/api/torrents/${downloadId}/retry`, { method: "POST" }),
