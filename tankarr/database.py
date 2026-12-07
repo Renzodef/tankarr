@@ -49,6 +49,11 @@ from tankarr.source_ranking import (
 )
 from tankarr.status_snapshot import install_status_revision_triggers
 from tankarr.torrent_sources import EXTERNAL_IMPORT_PROVIDERS, TORRENT_IMPORT_PROVIDERS
+from tankarr.volume_policy import (
+    VolumesOnlyRefusal,
+    indexer_release_refusal,
+    source_release_refusal,
+)
 
 # Books adopted in place from a read-only library. Their rows are owned
 # (downloaded=1) but record no library_path: the file belongs to a folder
@@ -978,6 +983,9 @@ class Database:
             provider_priority=DOWNLOAD_PROVIDER_PRIORITY_DEFAULT
         )
         self._catalogue_owners: tuple[Any, dict[str, str]] | None = None
+        # Settings.enforce_complete_volumes, kept in sync by the app wiring:
+        # the job gates below enforce it whichever path asks for a download.
+        self.enforce_complete_volumes = False
 
     def _open(self) -> sqlite3.Connection:
         # A pooled connection is handed to whichever thread asks next, one at
@@ -4095,6 +4103,14 @@ class Database:
                 for release in self.list_all_chapters(manga_id):
                     rejected(release, "The library is explicitly marked up to date")
             return []
+        if self.enforce_complete_volumes:
+            # Complete volumes only: explicit chapter recovery has nothing to
+            # offer, and every other search selects books, even for a series
+            # whose unit would otherwise be chapters, so a book is never
+            # passed over because chapters happen to cover it.
+            if unit_override == "chapters":
+                return []
+            unit_override = "volumes"
         metadata_row = self.get_series_metadata(manga_id)
         metadata = (metadata_row or {}).get("data") or {}
         all_chapters = self.list_queue_chapters(manga_id, manga["preferred_language"])
@@ -4317,6 +4333,24 @@ class Database:
             chapters,
             "Excluded by the series-unit selector: unit, numbering confirmation or edition coverage",
         )
+        if self.enforce_complete_volumes:
+            # The selector may still fall back to chapters (an operator map
+            # for a missing book). The policy takes them out here, with the
+            # reason, so Wanted keeps the volume slot open instead of filling
+            # it with chapters.
+            language = manga.get("preferred_language")
+
+            def volumes_only_refusal(release: dict[str, Any]) -> str | None:
+                if release.get("downloaded"):
+                    return None
+                return source_release_refusal(release, series_language=language)
+
+            for release in all_chapters:
+                if refusal := volumes_only_refusal(release):
+                    rejected(release, refusal)
+            chapters = [
+                release for release in chapters if volumes_only_refusal(release) is None
+            ]
         volume_overrides = {
             item["volume_key"]: item["state"]
             for item in self.list_volume_monitor_overrides(manga_id)
@@ -7424,6 +7458,20 @@ class Database:
             and chapter["numbering_status"] == "unmapped"
         )
 
+    def _volumes_only_refusal(
+        self, connection: sqlite3.Connection, manga_id: str, release: Any
+    ) -> str | None:
+        """The complete-volumes-only verdict on one source release, if on."""
+
+        if not self.enforce_complete_volumes:
+            return None
+        series = connection.execute(
+            "SELECT preferred_language FROM manga WHERE id=?", (manga_id,)
+        ).fetchone()
+        return source_release_refusal(
+            dict(release), series_language=series[0] if series else None
+        )
+
     def create_job(
         self,
         manga_id: str,
@@ -7452,13 +7500,17 @@ class Database:
             chapter = connection.execute(
                 """
                 SELECT manga_id, release_unit, numbering_status, canonical_chapter,
-                       title, numbering_method
+                       title, numbering_method, language, volume, chapter,
+                       source_chapter
                 FROM chapter_release WHERE id=?
                 """,
                 (chapter_id,),
             ).fetchone()
             if chapter is None or str(chapter["manga_id"]) != manga_id:
                 raise KeyError(chapter_id)
+            refusal = self._volumes_only_refusal(connection, manga_id, chapter)
+            if refusal:
+                raise VolumesOnlyRefusal(refusal)
             # A numbered prelude has its own stable filename and identity. It
             # must never borrow the homonymous ordinary chapter's number,
             # but that deliberate separation does not make it undownloadable.
@@ -7584,6 +7636,7 @@ class Database:
                        chapter.volume, chapter.chapter, chapter.release_unit,
                        chapter.numbering_status, chapter.canonical_chapter,
                        chapter.title, chapter.numbering_method,
+                       chapter.source_chapter,
                        chapter.provider, chapter.source_url, chapter.source_name
                 FROM download_job AS job
                 JOIN chapter_release AS chapter ON chapter.id=job.chapter_id
@@ -7607,7 +7660,15 @@ class Database:
             ).fetchone()
             if gate and float(gate[0]) > datetime.now(UTC).timestamp():
                 return None
-            if not acquisition_allowed:
+            refusal = self._volumes_only_refusal(
+                connection, str(target["manga_id"]), target
+            )
+            if refusal:
+                # A job queued before the policy was turned on, or recovered
+                # after a restart, never starts: the policy is checked at the
+                # same boundary that would otherwise begin the download.
+                logger.info("Dropped queued job %s: %s", job_id, refusal)
+            if not acquisition_allowed or refusal:
                 # Policy, publication status, or a manual edition total can
                 # move after a job was queued.  Drop stale work at the same
                 # atomic boundary that would otherwise start the download.
@@ -7821,6 +7882,22 @@ class Database:
         """
 
         with self.connect() as connection:
+            release = connection.execute(
+                """
+                SELECT chapter.manga_id, chapter.language, chapter.volume,
+                       chapter.chapter, chapter.release_unit, chapter.source_chapter
+                FROM download_job AS job
+                JOIN chapter_release AS chapter ON chapter.id=job.chapter_id
+                WHERE job.id=?
+                """,
+                (job_id,),
+            ).fetchone()
+            if release is not None:
+                refusal = self._volumes_only_refusal(
+                    connection, str(release["manga_id"]), release
+                )
+                if refusal:
+                    raise VolumesOnlyRefusal(refusal)
             cursor = connection.execute(
                 """
                 UPDATE download_job
@@ -9403,6 +9480,18 @@ class Database:
             )
         return self.get_job(job_id)
 
+    def _volumes_only_indexer_refusal(
+        self, connection: sqlite3.Connection, manga_id: str, release: dict[str, Any]
+    ) -> str | None:
+        if not self.enforce_complete_volumes:
+            return None
+        series = connection.execute(
+            "SELECT preferred_language FROM manga WHERE id=?", (manga_id,)
+        ).fetchone()
+        return indexer_release_refusal(
+            release, series_language=series[0] if series else None
+        )
+
     def create_torrent_download(
         self, manga_id: str, release: dict[str, Any]
     ) -> dict[str, Any]:
@@ -9413,6 +9502,9 @@ class Database:
             raise ValueError("Unsupported torrent release provider")
         with self.connect() as connection:
             self._require_manga(connection, manga_id)
+            refusal = self._volumes_only_indexer_refusal(connection, manga_id, release)
+            if refusal:
+                raise VolumesOnlyRefusal(refusal)
             existing = connection.execute(
                 TORRENT_SELECT + " WHERE torrent.info_hash=?", (info_hash,)
             ).fetchone()
@@ -9693,6 +9785,20 @@ class Database:
 
     def retry_torrent_download(self, download_id: int) -> dict[str, Any]:
         with self.connect() as connection:
+            row = connection.execute(
+                """
+                SELECT manga_id, title, language, size_bytes,
+                       volume_hint AS volume, chapter_hint AS chapter
+                FROM torrent_download WHERE id=?
+                """,
+                (download_id,),
+            ).fetchone()
+            if row is not None:
+                refusal = self._volumes_only_indexer_refusal(
+                    connection, str(row["manga_id"]), dict(row)
+                )
+                if refusal:
+                    raise VolumesOnlyRefusal(refusal)
             cursor = connection.execute(
                 """
                 UPDATE torrent_download

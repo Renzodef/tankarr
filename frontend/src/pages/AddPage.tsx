@@ -15,7 +15,7 @@ import {
   navigate,
   useApp,
 } from "../components";
-import type { MangaPreview, MangaSummary, MonitorMode } from "../types";
+import type { MangaPreview, MangaSummary, MonitorMode, SeriesUnitChoice } from "../types";
 import { workYears } from "../workYears";
 import { t, tn } from "../i18n";
 
@@ -205,6 +205,7 @@ export function AddModal({
   const [language, setLanguage] = useState(initialLanguage);
   const [mode, setMode] = useState<MonitorMode>("all");
   const [searchNow, setSearchNow] = useState(true);
+  const [seriesUnit, setSeriesUnit] = useState<SeriesUnitChoice>("automatic");
   const [preview, setPreview] = useState<MangaPreview | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -232,7 +233,7 @@ export function AddModal({
   const save = async () => {
     setSaving(true);
     try {
-      const added = await api.addManga(work.id, CATALOGUE, language, mode, { searchNow });
+      const added = await api.addManga(work.id, CATALOGUE, language, mode, { searchNow, seriesUnit });
       notify("success", t("{title} added. Metadata and download sources are being fetched in the background.", { title: work.title }));
       await onAdded(added.id);
     } catch (caught) {
@@ -319,7 +320,14 @@ export function AddModal({
         </div>
       </div>
       <div className="form-row">
+        <label htmlFor="add-series-unit">{t("Follow in")}</label>
+        <select id="add-series-unit" className="input" value={seriesUnit} onChange={(event) => setSeriesUnit(event.target.value as SeriesUnitChoice)}>
+          <option value="automatic">{t("Automatic")}</option>
+          <option value="volumes">{t("Whole volumes (books)")}</option>
+          <option value="chapters">{t("Chapters")}</option>
+        </select>
         <p className="muted small">
+          {t("A choice made here is saved with the series before its first search.")}{" "}
           {preview?.suggested_unit
             ? t("Tankarr follows the work in whole books or in single chapters, never both, choosing from what the sources actually offer (right now: {unit}).", { unit: preview.suggested_unit === "volumes" ? t("volumes") : t("chapters") })
             : t("Tankarr follows the work in whole books or in single chapters, never both, choosing from what the sources actually offer.")}{" "}

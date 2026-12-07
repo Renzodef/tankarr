@@ -610,6 +610,7 @@ export type Manga = MangaSummary & {
   created_at: string;
   monitor_mode: MonitorMode;
   series_unit_override?: SeriesUnit | null;
+  complete_volumes_only?: boolean;
   reader_mode_override?: "manga" | "webtoon" | null;
   reader_direction_override?: "ltr" | "rtl" | null;
   effective_series_unit?: SeriesUnit;
@@ -893,6 +894,7 @@ export type ChapterAutomaticSearchResponse = {
     | "downloaded"
     | "blocked"
     | "not_monitored"
+    | "volumes_only"
     | "no_match";
   queued: number;
   grabbed: number;

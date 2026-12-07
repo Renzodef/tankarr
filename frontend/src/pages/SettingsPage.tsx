@@ -455,6 +455,12 @@ const SECTIONS: SectionDef[] = [
         ],
       },
       {
+        key: "enforce_complete_volumes",
+        label: msg("Enforce complete volumes only"),
+        hint: msg("A rule, not a preference: no search, refresh, Wanted, retry or recovery path queues a chapter or a release in another language. A missing volume stays Wanted until a whole volume, or a pack of identified volumes, is offered. Off by default."),
+        kind: "boolean",
+      },
+      {
         key: "assemble_books_automatically",
         label: msg("Automatically assemble volumes from chapters"),
         hint: msg("Applies to every monitored series followed as volumes. Assemble only when confirmed boundaries and every required chapter file are available. Without a map, download whole volumes or review chapter recovery on the series page."),
@@ -558,7 +564,6 @@ const SECTIONS: SectionDef[] = [
         "suwayomi_source_ids",
         "suwayomi_mode",
         "suwayomi_managed_heap_mb",
-        "suwayomi_extension_store",
       ],
     },
   },

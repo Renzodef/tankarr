@@ -209,6 +209,7 @@ from tankarr.translation_strip_audit import (
 from tankarr.updates import UpdateChecker
 from tankarr.url_base import UrlBaseMiddleware
 from tankarr.verified_books import register_verified_book_routes
+from tankarr.volume_policy import POLICY_NAME as VOLUMES_ONLY_POLICY
 from tankarr.worker import DownloadWorker
 
 
@@ -528,6 +529,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ensure_login(settings)
     database.provider_priority = settings.provider_priority_order
     database.source_ranking = settings.source_ranking
+    database.enforce_complete_volumes = settings.enforce_complete_volumes
 
     def retire_stale_suwayomi_identities() -> None:
         if not settings.suwayomi_enabled:
@@ -1688,6 +1690,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             manga, metadata_data, manga["chapter_index"]
         )
         _tell_both_counts(decorated, manga, metadata_data, manga["chapter_index"])
+        # The acquisition policy is global; the series page states it.
+        decorated["complete_volumes_only"] = bool(settings.enforce_complete_volumes)
         if compact:
             # The chapter index already contains every logical slot and its
             # preferred release. Alternatives are fetched by the existing
@@ -1709,6 +1713,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return (
             *await run_revision(database.manga_revision, manga_id),
             str(settings.preferred_unit),
+            str(settings.enforce_complete_volumes),
             repr(database.source_ranking),
             source_revision,
             cache_time_revision(),
@@ -2840,6 +2845,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 language,
                 request.monitor_mode,
                 request.provider,
+                series_unit=request.series_unit,
             )
             queued = 0
             if request.monitor_mode in BACKLOG_MONITOR_MODES:
@@ -3976,6 +3982,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     message="This chapter is already in the library.",
                 )
                 return response
+            if database.enforce_complete_volumes and request.chapter is not None:
+                response.update(
+                    state="volumes_only",
+                    message=(
+                        f"{VOLUMES_ONLY_POLICY} is enabled in Settings: a chapter "
+                        "is never downloaded on its own. Its volume stays Wanted "
+                        "until a complete volume is offered."
+                    ),
+                )
+                return response
 
             direct_ids = [str(release["id"]) for release in direct_releases]
             preferred = (
@@ -4009,7 +4025,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     )
                     return response
 
-            if direct_releases:
+            volumes_only = database.enforce_complete_volumes
+            if volumes_only:
+                # Chapter releases tagged with this volume are no answer: the
+                # indexers are still asked for the whole book below.
+                response["message"] = (
+                    "No complete volume was found, so nothing was queued and "
+                    f"the volume stays Wanted ({VOLUMES_ONLY_POLICY} is enabled)."
+                )
+            if direct_releases and not volumes_only:
                 # Three different refusals used to share one sentence, and it
                 # named the one cause that was often false: a chapter every
                 # source still offers, monitored throughout, was reported as
@@ -4948,6 +4972,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         } & set(applied):
             database.provider_priority = settings.provider_priority_order
             database.source_ranking = settings.source_ranking
+        if "enforce_complete_volumes" in applied:
+            database.enforce_complete_volumes = settings.enforce_complete_volumes
         monitor_fields = {
             "monitor_enabled",
             "monitor_interval_seconds",
@@ -5471,6 +5497,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "suwayomi_mode",
                 "suwayomi_managed_heap_mb",
                 "suwayomi_public_url",
+                # Not used by the probe, but Settings pages opened before an
+                # upgrade still send it with the rest of the Suwayomi form.
+                "suwayomi_extension_store",
             },
         }
         allowed = allowed_by_provider.get(provider_name)
