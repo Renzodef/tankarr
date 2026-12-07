@@ -563,6 +563,50 @@ Every file is normalized to a CBZ with `ComicInfo.xml` and published through
 the same atomic, hash-checked import as a download. A new local series has no
 remote source, so it is never polled.
 
+## Read-only libraries
+
+A collection you already keep organized somewhere else can be adopted in place
+instead of imported. **Library Import → Read-only libraries** takes the folder
+as Tankarr sees it, for example a share mounted read-only into the container:
+
+```yaml
+volumes:
+  - /path/to/comics:/collections/comics:ro
+```
+
+Tankarr only reads that folder. It never copies, moves, renames, repackages or
+edits a file in it, writes no identity marker or `ComicInfo.xml`, and changes
+no permission or modification time. A read-only library cannot overlap the
+managed library, the data folder or a download folder. The page warns when the
+folder is writable by Tankarr's user; mounting it read-only is the hard
+guarantee.
+
+- **Scan** previews what was found: series and volumes, duplicate candidates
+  (two files for one volume, or a volume the series already owns), files whose
+  volume number cannot be read, loose chapters and unsupported formats. Nothing
+  is recorded by a scan.
+- Each group is mapped explicitly to an existing series or a new local series.
+  When several series match a name, for example two editions of one work, the
+  preview says so and waits for your choice. Duplicates are reported, never
+  chosen for you.
+- **Adopt** records each volume as owned at its original path. A new series is
+  created unmonitored, and adopting starts no search, grab or download.
+  Repeating a scan or an adoption changes nothing that is already recorded.
+- Adopted volumes count as owned for Wanted and duplicate checks, so they are
+  not downloaded again. A series can mix adopted volumes with volumes Tankarr
+  manages: once you turn monitoring on, a volume missing from both is
+  acquired into the managed library as usual.
+- Deleting, replacing or organizing files never reaches an adopted volume.
+  Deleting a series with its files removes only its managed files.
+- If the folder is not mounted, its volumes are shown as unavailable and keep
+  counting as owned; nothing is deleted or rewritten, and they come back when
+  the folder does. **Forget this library** removes the folder and its adopted
+  volumes from Tankarr; the files stay where they are.
+
+Read-only libraries adopt numbered volumes (CBZ, ZIP, CBR/RAR, PDF and folders
+of images). Loose chapter files are listed but not adopted, and adopted volumes
+are not yet opened by the built-in reader.
+
 ## Audit files
 
 **Audit files** on a series page helps you find and remove a bad downloaded

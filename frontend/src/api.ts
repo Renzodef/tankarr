@@ -31,6 +31,11 @@ import type {
   DeleteResult,
   ImportGroup,
   ImportScan,
+  AdoptGroupRequest,
+  AdoptResult,
+  AdoptedVolume,
+  ReadOnlyLibraryRoot,
+  ReadOnlyScan,
   ImportState,
   Health,
   Job,
@@ -222,7 +227,7 @@ async function performRequest<T>(
     if (method !== "GET" && method !== "HEAD") {
       if (path.startsWith("/api/auth/")) invalidateSnapshots(true);
       else if (
-        /^\/api\/(manga|chapters|jobs|torrents|reviews|wanted|monitor|library|import|metadata)(\/|\?|$)/.test(path) &&
+        /^\/api\/(manga|chapters|jobs|torrents|reviews|wanted|monitor|library|import|metadata|readonly-libraries)(\/|\?|$)/.test(path) &&
         !path.startsWith("/api/import/uploads") &&
         !/\/(delete-preview|chapters\/search|preview)$/.test(path.split("?")[0])
       ) {
@@ -892,6 +897,26 @@ export const api = {
       }),
     }),
   importStatus: () => request<ImportState>("/api/import/status"),
+  readOnlyLibraries: () => request<{ roots: ReadOnlyLibraryRoot[] }>("/api/readonly-libraries"),
+  readOnlyLibraryAdd: (path: string, label = "") =>
+    request<ReadOnlyLibraryRoot>("/api/readonly-libraries", {
+      method: "POST",
+      body: JSON.stringify({ path, label }),
+    }),
+  readOnlyLibraryRemove: (rootId: string) =>
+    request<{ removed: string; volumes_forgotten: number }>(
+      `/api/readonly-libraries/${encodeURIComponent(rootId)}`,
+      { method: "DELETE" },
+    ),
+  readOnlyLibraryScan: (rootId: string) =>
+    request<ReadOnlyScan>(`/api/readonly-libraries/${encodeURIComponent(rootId)}/scan`),
+  readOnlyLibraryAdopt: (rootId: string, groups: AdoptGroupRequest[]) =>
+    request<AdoptResult>(`/api/readonly-libraries/${encodeURIComponent(rootId)}/adopt`, {
+      method: "POST",
+      body: JSON.stringify({ groups }),
+    }),
+  readOnlyLibraryVolumes: (rootId: string) =>
+    request<{ volumes: AdoptedVolume[] }>(`/api/readonly-libraries/${encodeURIComponent(rootId)}/volumes`),
   backupNow: () =>
     request<{ name: string; size: number; backups: BackupInfo[] }>("/api/system/backup", { method: "POST" }),
   runMonitor: () => request<{ checked: number; queued: number }>("/api/monitor/run", { method: "POST" }),

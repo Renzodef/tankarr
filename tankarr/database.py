@@ -55,6 +55,16 @@ from tankarr.volume_policy import (
     source_release_refusal,
 )
 
+# Books adopted in place from a read-only library. Their rows are owned
+# (downloaded=1) but record no library_path: the file belongs to a folder
+# Tankarr never writes to, and every managed-file operation leaves them out.
+ADOPTED_PROVIDER = "adopted"
+
+
+class AdoptedFileProtected(ValueError):
+    """A managed-library operation reached a book adopted from a read-only library."""
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS manga (
     id TEXT PRIMARY KEY,
@@ -620,6 +630,30 @@ CREATE TABLE IF NOT EXISTS author_merge (
     merged_at TEXT NOT NULL
 );
 
+-- An existing collection Tankarr reads in place and never writes to.
+CREATE TABLE IF NOT EXISTS readonly_library_root (
+    id TEXT PRIMARY KEY,
+    path TEXT NOT NULL UNIQUE,
+    label TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+-- Where an adopted book lives. Its chapter_release row (provider 'adopted')
+-- has no library_path, so no managed-library code path can reach the file.
+CREATE TABLE IF NOT EXISTS adopted_file (
+    chapter_id TEXT PRIMARY KEY REFERENCES chapter_release(id) ON DELETE CASCADE,
+    root_id TEXT NOT NULL REFERENCES readonly_library_root(id),
+    relative_path TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    format TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    mtime_ns INTEGER NOT NULL,
+    inode INTEGER,
+    adopted_at TEXT NOT NULL,
+    checked_at TEXT NOT NULL,
+    UNIQUE (root_id, relative_path)
+);
+
 CREATE INDEX IF NOT EXISTS idx_metadata_source_manga
     ON metadata_source_record(manga_id, entity_type, entity_key);
 
@@ -927,7 +961,7 @@ def clean_release_title(value: object) -> str:
 
 # Increment whenever initialize adds or changes a schema migration. The marker is
 # committed only after initialization succeeds; upgrades are backed up beforehand.
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 
 class Database:
@@ -4111,7 +4145,7 @@ class Database:
             chapter
             for chapter in all_chapters
             if chapter.get("downloaded")
-            or str(chapter.get("provider") or "") != "manual"
+            or str(chapter.get("provider") or "") not in {"manual", ADOPTED_PROVIDER}
         ]
         excluded(
             all_chapters, fetchable, "Imported by hand: no provider can fetch it again"
@@ -6352,7 +6386,8 @@ class Database:
             parameters = selected
         with self.connect() as connection:
             rows = connection.execute(
-                "SELECT * FROM chapter_release WHERE downloaded=1" + scope,
+                "SELECT * FROM chapter_release WHERE downloaded=1 "
+                f"AND provider<>'{ADOPTED_PROVIDER}'" + scope,
                 parameters,
             ).fetchall()
         return [self._decode_chapter(row) for row in rows]
@@ -6362,7 +6397,8 @@ class Database:
 
         with self.connect() as connection:
             row = connection.execute(
-                "SELECT 1 FROM chapter_release WHERE downloaded = 1 LIMIT 1"
+                "SELECT 1 FROM chapter_release WHERE downloaded = 1 "
+                f"AND provider<>'{ADOPTED_PROVIDER}' LIMIT 1"
             ).fetchone()
         return row is not None
 
@@ -6392,9 +6428,10 @@ class Database:
             ):
                 jobs[str(row["chapter_id"])].append(str(row["result_path"]))
             rows = connection.execute(
-                "SELECT * FROM chapter_release WHERE downloaded=1 "
+                f"SELECT * FROM chapter_release WHERE provider<>'{ADOPTED_PROVIDER}' "
+                "AND (downloaded=1 "
                 "OR (library_path IS NOT NULL AND library_path!='') OR id IN "
-                "(SELECT chapter_id FROM download_job WHERE result_path IS NOT NULL)"
+                "(SELECT chapter_id FROM download_job WHERE result_path IS NOT NULL))"
             ).fetchall()
             mangas = {
                 str(row["id"]): self._decode_manga(row)
@@ -6760,6 +6797,7 @@ class Database:
 
         with self.connect() as connection:
             self._require_chapter(connection, manga_id, chapter_id)
+            self._refuse_adopted_rows(connection, "id=?", (chapter_id,))
             self._raise_for_active_jobs(connection, "job.chapter_id=?", (chapter_id,))
             self._forget_wanted_after_file_reset(connection, manga_id, [chapter_id])
             jobs = connection.execute(
@@ -6804,6 +6842,7 @@ class Database:
             missing = [value for value in ids if value not in found]
             if missing:
                 raise KeyError((manga_id, missing[0]))
+            self._refuse_adopted_rows(connection, f"id IN ({placeholders})", tuple(ids))
             if assembled_bookmark_target is not None:
                 target_id, page_ranges = assembled_bookmark_target
                 bookmark = self.reader_bookmark(manga_id)
@@ -6858,6 +6897,9 @@ class Database:
                 raise KeyError((manga_id, volume))
             chapter_ids = [str(row["id"]) for row in chapter_rows]
             placeholders = ",".join("?" for _ in chapter_ids)
+            self._refuse_adopted_rows(
+                connection, f"id IN ({placeholders})", tuple(chapter_ids)
+            )
             self._raise_for_active_jobs(
                 connection,
                 f"job.chapter_id IN ({placeholders})",
@@ -6882,6 +6924,22 @@ class Database:
             "chapters_reset": len(chapter_ids),
             "jobs_deleted": int(jobs),
         }
+
+    @staticmethod
+    def _refuse_adopted_rows(
+        connection: sqlite3.Connection, where: str, parameters: tuple[Any, ...]
+    ) -> None:
+        """Managed-file deletions never reach a book adopted in place."""
+
+        row = connection.execute(
+            f"SELECT id FROM chapter_release WHERE provider=? AND ({where}) LIMIT 1",
+            (ADOPTED_PROVIDER, *parameters),
+        ).fetchone()
+        if row is not None:
+            raise AdoptedFileProtected(
+                "This book lives in a read-only library. Tankarr does not delete "
+                "or replace it; remove it from Read-only libraries instead."
+            )
 
     @staticmethod
     def _forget_wanted_after_file_reset(
@@ -6918,7 +6976,7 @@ class Database:
         with self.connect() as connection:
             chapter = connection.execute(
                 """
-                SELECT id, manga_id, language, volume, chapter
+                SELECT id, manga_id, language, volume, chapter, provider
                 FROM chapter_release
                 WHERE id=?
                 """,
@@ -6926,6 +6984,10 @@ class Database:
             ).fetchone()
             if chapter is None:
                 raise KeyError(chapter_id)
+            if chapter["provider"] == ADOPTED_PROVIDER:
+                raise AdoptedFileProtected(
+                    "A book adopted from a read-only library cannot be replaced"
+                )
             cursor = connection.execute(
                 """
                 UPDATE chapter_release
@@ -6966,9 +7028,9 @@ class Database:
                 """
                 UPDATE chapter_release
                 SET downloaded=0, library_path=NULL, library_sha256=NULL, updated_at=?
-                WHERE id=? AND downloaded=1
+                WHERE id=? AND downloaded=1 AND provider<>?
                 """,
-                (now, chapter_id),
+                (now, chapter_id, ADOPTED_PROVIDER),
             )
             connection.execute(
                 """

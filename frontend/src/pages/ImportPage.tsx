@@ -3,6 +3,7 @@ import { api } from "../api";
 import { Icon, LANGUAGES, ProgressBar, Spinner, formatBytes, useApp } from "../components";
 import type { ImportGroup, ImportScan, ImportState, Manga, SeriesUnit } from "../types";
 import { t, tn } from "../i18n";
+import ReadOnlyLibraries from "../components/ReadOnlyLibraries";
 
 const NEW_LOCAL_SERIES = "__new_local_series__";
 const SUPPORTED_ARCHIVES = new Set(["cbz", "zip", "cbr", "rar", "pdf"]);
@@ -532,6 +533,8 @@ export default function ImportPage() {
           ) : null}
         </>
       )}
+
+      {loadingLibrary ? null : <ReadOnlyLibraries library={library} />}
     </div>
   );
 }

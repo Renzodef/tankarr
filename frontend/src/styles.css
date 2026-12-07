@@ -2861,6 +2861,56 @@ select.input option {
   font-size: 16px;
 }
 
+.readonly-libraries {
+  margin-top: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.readonly-heading h2 {
+  font-size: 18px;
+  margin-bottom: 4px;
+}
+
+.readonly-add {
+  display: flex;
+  gap: 10px;
+}
+
+.readonly-add .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.readonly-roots {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.readonly-root {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+
+.readonly-preview-actions {
+  align-items: end;
+  flex-wrap: wrap;
+}
+
+.readonly-books {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+
 .import-group-controls {
   display: grid;
   grid-template-columns: minmax(280px, 1fr) auto;
