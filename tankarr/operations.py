@@ -298,6 +298,7 @@ def acquisition_preview(
     view.source_ranking = candidate.source_ranking
     view.provider_priority = candidate.provider_priority_order
     view.deprioritised_sources = database.deprioritised_sources
+    view.enforce_complete_volumes = database.enforce_complete_volumes
     with view.read_snapshot():
         releases = view.list_all_chapters(manga_id)
         explanations: dict[str, list[str]] = {}
