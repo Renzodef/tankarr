@@ -56,6 +56,7 @@ from tankarr.chapter_mapping import (
 from tankarr.comicinfo import build_comic_info
 from tankarr.config import Settings
 from tankarr.database import (
+    ADOPTED_PROVIDER,
     Database,
     local_release_identity,
     local_series_identity,
@@ -4986,6 +4987,9 @@ class TankarrService:
         paths: set[Path] = set()
         root = self._library_root()
         for chapter in chapters:
+            if chapter.get("provider") == ADOPTED_PROVIDER:
+                # Adopted books live in a read-only library, never in this one.
+                continue
             library_path = chapter.get("library_path")
             job_paths = result_paths.get(chapter["id"], [])
             if not chapter.get("downloaded") and not library_path and not job_paths:

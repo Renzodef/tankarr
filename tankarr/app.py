@@ -70,7 +70,12 @@ from tankarr.catalogue import (
 )
 from tankarr.chapter_mapping import build_chapter_index, canonical_number
 from tankarr.config import Settings, get_settings
-from tankarr.database import ActiveDownloadJobsError, Database, ReleaseSourceOwned
+from tankarr.database import (
+    ActiveDownloadJobsError,
+    AdoptedFileProtected,
+    Database,
+    ReleaseSourceOwned,
+)
 from tankarr.http import async_client
 from tankarr.importer import LanguageReviewRequired, LibraryImporter
 from tankarr.internet_archive import InternetArchiveClient
@@ -96,6 +101,7 @@ from tankarr.models import (
     AddMangaRequest,
     AddManualMangaRequest,
     AddReleaseSourceRequest,
+    AdoptRequest,
     ArtworkSelectionRequest,
     CancelJobsRequest,
     ChapterSearchRequest,
@@ -110,6 +116,7 @@ from tankarr.models import (
     MetadataCorrelationsRequest,
     MonitorChapterRequest,
     MonitorVolumeRequest,
+    ReadOnlyLibraryRootRequest,
     RenameMangaRequest,
     TorrentGrabRequest,
     TorrentImportRequest,
@@ -135,6 +142,7 @@ from tankarr.read_model_cache import (
 )
 from tankarr.reader_discovery import discover_reader as discover_local_reader
 from tankarr.readers import READER_LABELS, effective_reader_kind, resolve_reader_link
+from tankarr.readonly_libraries import ReadOnlyLibraries, ReadOnlyLibraryError
 from tankarr.redaction import redact_secrets
 from tankarr.release_sources import ReleaseSourceManager
 from tankarr.response_snapshots import ResponseSnapshots
@@ -623,6 +631,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     monitor.translations = translations
     importer = LibraryImporter(settings, database, service)
+    readonly_libraries = ReadOnlyLibraries(settings, database, service)
     backups = ApplicationBackups(settings)
     maintenance = MaintenanceWorker(
         settings,
@@ -2337,6 +2346,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(CrossOriginProtectionMiddleware)
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=4)
     app.add_middleware(SecurityHeadersMiddleware)
+
+    @app.exception_handler(AdoptedFileProtected)
+    async def adopted_file_protected(_request: Request, exc: AdoptedFileProtected):
+        # A managed-file operation reached a book in a read-only library.
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+
     if settings.url_base:
         # Outermost: every other middleware and route sees the base as the
         # ASGI root_path and keeps working with root-relative paths.
@@ -2352,6 +2367,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.monitor = monitor
     app.state.translations = translations
     app.state.importer = importer
+    app.state.readonly_libraries = readonly_libraries
     app.state.metadata = metadata
     app.state.artwork_thumbnails = artwork_thumbnails
     app.state.prowlarr = prowlarr
@@ -3265,7 +3281,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Chapter not found") from exc
         except (LibraryUnavailable, RecoveryBlocked) as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
-        except (ActiveDownloadJobsError, UnsafeLibraryPath) as exc:
+        except (
+            ActiveDownloadJobsError,
+            AdoptedFileProtected,
+            UnsafeLibraryPath,
+        ) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(
@@ -3287,7 +3307,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Series not found") from exc
         except (LibraryUnavailable, RecoveryBlocked) as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
-        except (ActiveDownloadJobsError, UnsafeLibraryPath) as exc:
+        except (
+            ActiveDownloadJobsError,
+            AdoptedFileProtected,
+            UnsafeLibraryPath,
+        ) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.delete("/api/manga/{manga_id}/volumes/{volume}/files")
@@ -3312,6 +3336,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except (
             ActiveDownloadJobsError,
+            AdoptedFileProtected,
             StaleVolumeDeletionError,
             UnsafeLibraryPath,
         ) as exc:
@@ -5842,6 +5867,90 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/import/status")
     async def import_status():
         return importer.state
+
+    @app.get("/api/readonly-libraries")
+    async def list_readonly_libraries():
+        return {"roots": await run_api_blocking(readonly_libraries.list_roots)}
+
+    @app.post("/api/readonly-libraries", status_code=201)
+    async def add_readonly_library(request: ReadOnlyLibraryRootRequest):
+        try:
+            return await run_api_blocking(
+                readonly_libraries.add_root, request.path, request.label
+            )
+        except RecoveryBlocked as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except ReadOnlyLibraryError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.delete("/api/readonly-libraries/{root_id}")
+    async def remove_readonly_library(root_id: str):
+        """Forget the root and its adopted books; the files stay where they are."""
+
+        try:
+            return await run_api_blocking(readonly_libraries.remove_root, root_id)
+        except KeyError as exc:
+            raise HTTPException(
+                status_code=404, detail="Read-only library not found"
+            ) from exc
+        except RecoveryBlocked as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @app.get("/api/readonly-libraries/{root_id}/scan")
+    async def scan_readonly_library(root_id: str):
+        try:
+            return await asyncio.to_thread(readonly_libraries.scan, root_id)
+        except KeyError as exc:
+            raise HTTPException(
+                status_code=404, detail="Read-only library not found"
+            ) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/readonly-libraries/{root_id}/adopt")
+    async def adopt_readonly_library(root_id: str, request: AdoptRequest):
+        groups = []
+        for group in request.groups:
+            payload = group.model_dump()
+            if group.new_series is not None:
+                payload["new_series"]["language"] = enabled_search_language(
+                    group.new_series.language
+                )
+            groups.append(payload)
+        try:
+            return await readonly_libraries.adopt(root_id, groups)
+        except KeyError as exc:
+            raise HTTPException(
+                status_code=404, detail="Read-only library not found"
+            ) from exc
+        except RecoveryBlocked as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ReadOnlyLibraryError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/readonly-libraries/{root_id}/volumes")
+    async def readonly_library_volumes(root_id: str):
+        try:
+            await run_api_blocking(readonly_libraries.get_root, root_id)
+        except KeyError as exc:
+            raise HTTPException(
+                status_code=404, detail="Read-only library not found"
+            ) from exc
+        return {
+            "volumes": await run_api_blocking(
+                readonly_libraries.volumes, root_id=root_id
+            )
+        }
+
+    @app.get("/api/manga/{manga_id}/adopted-volumes")
+    async def manga_adopted_volumes(manga_id: str):
+        return {
+            "volumes": await run_api_blocking(
+                readonly_libraries.volumes, manga_id=manga_id
+            )
+        }
 
     @app.post("/api/monitor/run")
     async def run_monitor():

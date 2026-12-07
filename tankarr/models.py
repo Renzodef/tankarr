@@ -263,6 +263,27 @@ class ImportRequest(BaseModel):
     language: str = Field(default="en", min_length=2, max_length=16)
 
 
+class ReadOnlyLibraryRootRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=4096)
+    label: str = Field(default="", max_length=120)
+
+
+class AdoptNewSeries(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    authors: list[str] = Field(default_factory=list, max_length=20)
+    language: str = Field(min_length=2, max_length=16)
+
+
+class AdoptGroupRequest(BaseModel):
+    key: str = Field(min_length=1, max_length=1000)
+    target_manga_id: str | None = Field(default=None, min_length=1, max_length=500)
+    new_series: AdoptNewSeries | None = None
+
+
+class AdoptRequest(BaseModel):
+    groups: list[AdoptGroupRequest] = Field(min_length=1, max_length=5000)
+
+
 class ManualImportPart(BaseModel):
     volume: str | None = Field(default=None, min_length=1, max_length=32)
     chapter: str | None = Field(default=None, min_length=1, max_length=32)

@@ -1420,6 +1420,86 @@ export type ImportScan = {
   pdf_supported?: boolean;
 };
 
+export type ReadOnlyLibraryRoot = {
+  id: string;
+  path: string;
+  label: string;
+  created_at: string;
+  available: boolean;
+  writable: boolean;
+  volumes: number;
+};
+
+export type ReadOnlyBookStatus = "new" | "registered" | "changed" | "duplicate" | "owned" | "conflict";
+
+export type ReadOnlyBook = {
+  path: string;
+  kind: "archive" | "folder";
+  format: string;
+  size: number;
+  images: number;
+  volume: string;
+  status: ReadOnlyBookStatus;
+  reason?: string;
+  manga_id?: string;
+};
+
+export type ReadOnlyPathNote = { path: string; reason: string };
+
+export type ReadOnlyDuplicate = { volume: string; paths: string[]; reason: string; series?: string };
+
+export type ReadOnlyGroup = {
+  key: string;
+  title: string;
+  authors: string[];
+  mapping: "registered" | "matched" | "ambiguous" | "new";
+  suggested_manga_id: string | null;
+  suggested_title: string | null;
+  candidates: { id: string; title: string; language: string }[];
+  books: ReadOnlyBook[];
+  duplicates: ReadOnlyDuplicate[];
+  unresolved: ReadOnlyPathNote[];
+};
+
+export type ReadOnlyScan = {
+  root: ReadOnlyLibraryRoot;
+  groups: ReadOnlyGroup[];
+  unsupported: ReadOnlyPathNote[];
+  missing: { path: string; manga_id: string; title: string; volume: string }[];
+  summary: Record<"series" | "volumes" | "new" | "registered" | "duplicates" | "unresolved" | "ambiguous" | "unsupported" | "missing", number>;
+};
+
+export type AdoptGroupRequest = {
+  key: string;
+  target_manga_id?: string;
+  new_series?: { title: string; language: string; authors?: string[] };
+};
+
+export type AdoptResult = {
+  registered: number;
+  updated: number;
+  unchanged: number;
+  series: { manga_id: string; title: string; registered: number }[];
+  duplicates: ReadOnlyDuplicate[];
+  unresolved: ReadOnlyPathNote[];
+  conflicts: ReadOnlyPathNote[];
+  errors: { group: string; error: string }[];
+};
+
+export type AdoptedVolume = {
+  chapter_id: string;
+  manga_id: string;
+  series_title: string;
+  volume: string;
+  relative_path: string;
+  path: string;
+  format: string;
+  root_id: string;
+  root_label: string;
+  state: "available" | "changed" | "missing" | "root_unavailable";
+  available: boolean;
+};
+
 export type ImportState = {
   running: boolean;
   total?: number;
