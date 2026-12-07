@@ -3411,9 +3411,9 @@ class Database:
                 FROM reader_bookmark AS bookmark
                 JOIN chapter_release AS chapter ON chapter.id=bookmark.chapter_id
                 WHERE bookmark.manga_id=? AND chapter.downloaded=1
-                  AND chapter.library_path IS NOT NULL
+                  AND (chapter.library_path IS NOT NULL OR chapter.provider=?)
                 """,
-                (manga_id,),
+                (manga_id, ADOPTED_PROVIDER),
             ).fetchone()
         return dict(row) if row is not None else None
 
@@ -3438,9 +3438,10 @@ class Database:
                 JOIN manga ON manga.id=bookmark.manga_id
                 LEFT JOIN series_metadata AS artwork ON artwork.manga_id=manga.id
                 WHERE chapter.manga_id=bookmark.manga_id AND chapter.downloaded=1
-                  AND chapter.library_path IS NOT NULL
+                  AND (chapter.library_path IS NOT NULL OR chapter.provider=?)
                 ORDER BY bookmark.updated_at DESC, bookmark.manga_id
-                """
+                """,
+                (ADOPTED_PROVIDER,),
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -3453,9 +3454,9 @@ class Database:
                 """
                 SELECT 1 FROM chapter_release
                 WHERE id=? AND manga_id=? AND downloaded=1
-                  AND library_path IS NOT NULL
+                  AND (library_path IS NOT NULL OR provider=?)
                 """,
-                (chapter_id, manga_id),
+                (chapter_id, manga_id, ADOPTED_PROVIDER),
             ).fetchone()
             if release is None:
                 raise KeyError(chapter_id)

@@ -2920,6 +2920,22 @@ select.input option {
   flex-wrap: wrap;
 }
 
+.readonly-job {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.readonly-catalogue {
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
+.readonly-catalogue .input {
+  flex: 1;
+  min-width: 200px;
+}
+
 .readonly-books {
   list-style: none;
   margin: 10px 0 0;

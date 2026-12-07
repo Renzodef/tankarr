@@ -1442,7 +1442,9 @@ export type ReadOnlyBook = {
   format: string;
   size: number;
   images: number;
-  volume: string;
+  unit: "volume" | "chapter";
+  volume: string | null;
+  chapter?: string | null;
   status: ReadOnlyBookStatus;
   reason?: string;
   manga_id?: string;
@@ -1450,7 +1452,7 @@ export type ReadOnlyBook = {
 
 export type ReadOnlyPathNote = { path: string; reason: string };
 
-export type ReadOnlyDuplicate = { volume: string; paths: string[]; reason: string; series?: string };
+export type ReadOnlyDuplicate = { volume?: string; chapter?: string; paths: string[]; reason: string; series?: string };
 
 export type ReadOnlyGroup = {
   key: string;
@@ -1469,32 +1471,49 @@ export type ReadOnlyScan = {
   root: ReadOnlyLibraryRoot;
   groups: ReadOnlyGroup[];
   unsupported: ReadOnlyPathNote[];
-  missing: { path: string; manga_id: string; title: string; volume: string }[];
-  summary: Record<"series" | "volumes" | "new" | "registered" | "duplicates" | "unresolved" | "ambiguous" | "unsupported" | "missing", number>;
+  missing: { path: string; manga_id: string; title: string; volume: string | null; chapter?: string | null }[];
+  summary: Record<"series" | "volumes" | "chapters" | "new" | "registered" | "duplicates" | "unresolved" | "ambiguous" | "unsupported" | "missing", number>;
 };
 
 export type AdoptGroupRequest = {
   key: string;
   target_manga_id?: string;
   new_series?: { title: string; language: string; authors?: string[] };
+  catalogue?: { id: string; language: string };
 };
 
 export type AdoptResult = {
   registered: number;
   updated: number;
   unchanged: number;
-  series: { manga_id: string; title: string; registered: number }[];
+  series: { manga_id: string; title: string; registered: number; monitored?: boolean }[];
   duplicates: ReadOnlyDuplicate[];
   unresolved: ReadOnlyPathNote[];
   conflicts: ReadOnlyPathNote[];
   errors: { group: string; error: string }[];
+  cancelled?: boolean;
+};
+
+export type ReadOnlyJob<Result> = {
+  id: string;
+  kind: "scan" | "adopt";
+  root_id: string;
+  state: "running" | "completed" | "failed" | "cancelled";
+  progress: { phase: "scanning" | "classifying" | "adopting"; done: number; total: number | null };
+  result: Result | null;
+  error: string | null;
+  started_at: string;
+  finished_at: string | null;
 };
 
 export type AdoptedVolume = {
   chapter_id: string;
   manga_id: string;
   series_title: string;
-  volume: string;
+  unit: "volume" | "chapter";
+  volume: string | null;
+  chapter: string | null;
+  readable: boolean;
   relative_path: string;
   path: string;
   format: string;

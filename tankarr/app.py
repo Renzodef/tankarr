@@ -116,6 +116,7 @@ from tankarr.models import (
     MetadataCorrelationsRequest,
     MonitorChapterRequest,
     MonitorVolumeRequest,
+    ReadOnlyJobRequest,
     ReadOnlyLibraryRootRequest,
     RenameMangaRequest,
     TorrentGrabRequest,
@@ -142,7 +143,11 @@ from tankarr.read_model_cache import (
 )
 from tankarr.reader_discovery import discover_reader as discover_local_reader
 from tankarr.readers import READER_LABELS, effective_reader_kind, resolve_reader_link
-from tankarr.readonly_libraries import ReadOnlyLibraries, ReadOnlyLibraryError
+from tankarr.readonly_libraries import (
+    ReadOnlyLibraries,
+    ReadOnlyLibraryBusy,
+    ReadOnlyLibraryError,
+)
 from tankarr.redaction import redact_secrets
 from tankarr.release_sources import ReleaseSourceManager
 from tankarr.response_snapshots import ResponseSnapshots
@@ -2322,6 +2327,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await torrents.stop()
         await metadata.stop()
         await importer.stop()
+        await readonly_libraries.stop()
         await worker.stop()
         await suwayomi_runtime.aclose()
         status_snapshot_stop.set()
@@ -5936,18 +5942,59 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except FileNotFoundError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    @app.post("/api/readonly-libraries/{root_id}/adopt")
-    async def adopt_readonly_library(root_id: str, request: AdoptRequest):
+    async def adopt_catalogue_series(catalogue_id: str, language: str):
+        """Add a catalogue work as the target of an adoption, unmonitored.
+
+        The same steps as adding it from Add Series, without the first search:
+        the identity is pinned and sources are mapped in the background.
+        """
+
+        try:
+            record = await catalogue_record(catalogue_id)
+        except HTTPException as exc:
+            raise ReadOnlyLibraryError(str(exc.detail)) from exc
+        try:
+            manga = await service.add_catalogue_series(record, language, "none")
+        except ValueError as exc:
+            raise ReadOnlyLibraryError(str(exc)) from exc
+        manga_id = str(manga["id"])
+        external_id = str(record["external_id"])
+        schedule_author_refresh(authors.register_catalogue_series(manga_id, record))
+
+        async def pin_identity() -> Any:
+            return await metadata.update_manual_correlations(
+                manga_id, {CATALOGUE_SOURCE: external_id}
+            )
+
+        schedule_release_source_discovery(
+            manga_id, monitor_new=False, queue_backlog=False, before=pin_identity
+        )
+        return manga
+
+    readonly_libraries.catalogue_series = adopt_catalogue_series
+
+    def adoption_groups(requested) -> list[dict[str, Any]]:
         groups = []
-        for group in request.groups:
+        for group in requested:
             payload = group.model_dump()
             if group.new_series is not None:
                 payload["new_series"]["language"] = enabled_search_language(
                     group.new_series.language
                 )
+            if group.catalogue is not None:
+                payload["catalogue"]["language"] = enabled_search_language(
+                    group.catalogue.language
+                )
             groups.append(payload)
+        return groups
+
+    @app.post("/api/readonly-libraries/{root_id}/adopt")
+    async def adopt_readonly_library(root_id: str, request: AdoptRequest):
+        groups = adoption_groups(request.groups)
         try:
-            return await readonly_libraries.adopt(root_id, groups)
+            return await readonly_libraries.adopt(
+                root_id, groups, monitor=request.monitor
+            )
         except KeyError as exc:
             raise HTTPException(
                 status_code=404, detail="Read-only library not found"
@@ -5958,6 +6005,41 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ReadOnlyLibraryError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/readonly-libraries/{root_id}/jobs")
+    async def start_readonly_library_job(root_id: str, request: ReadOnlyJobRequest):
+        """Scan or adopt in the background; a quick job answers at once."""
+
+        groups = adoption_groups(request.groups) if request.kind == "adopt" else []
+        try:
+            job = await readonly_libraries.start_job(
+                root_id, request.kind, groups=groups, monitor=request.monitor
+            )
+        except KeyError as exc:
+            raise HTTPException(
+                status_code=404, detail="Read-only library not found"
+            ) from exc
+        except RecoveryBlocked as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except (FileNotFoundError, ReadOnlyLibraryBusy) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ReadOnlyLibraryError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return await readonly_libraries.wait_job(job["id"], request.wait_seconds)
+
+    @app.get("/api/readonly-libraries/jobs/{job_id}")
+    async def readonly_library_job(job_id: str):
+        try:
+            return readonly_libraries.job(job_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Job not found") from exc
+
+    @app.delete("/api/readonly-libraries/jobs/{job_id}")
+    async def cancel_readonly_library_job(job_id: str):
+        try:
+            return readonly_libraries.cancel_job(job_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Job not found") from exc
 
     @app.get("/api/readonly-libraries/{root_id}/volumes")
     async def readonly_library_volumes(root_id: str):

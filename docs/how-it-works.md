@@ -581,31 +581,53 @@ managed library, the data folder or a download folder. The page warns when the
 folder is writable by Tankarr's user; mounting it read-only is the hard
 guarantee.
 
-- **Scan** previews what was found: series and volumes, duplicate candidates
-  (two files for one volume, or a volume the series already owns), files whose
-  volume number cannot be read, loose chapters and unsupported formats. Nothing
-  is recorded by a scan.
-- Each group is mapped explicitly to an existing series or a new local series.
-  When several series match a name, for example two editions of one work, the
-  preview says so and waits for your choice. Duplicates are reported, never
-  chosen for you.
-- **Adopt** records each volume as owned at its original path. A new series is
-  created unmonitored, and adopting starts no search, grab or download.
-  Repeating a scan or an adoption changes nothing that is already recorded.
-- Adopted volumes count as owned for Wanted and duplicate checks, so they are
-  not downloaded again. A series can mix adopted volumes with volumes Tankarr
-  manages: once you turn monitoring on, a volume missing from both is
-  acquired into the managed library as usual.
-- Deleting, replacing or organizing files never reaches an adopted volume.
+- **Scan** previews what was found: series, numbered volumes and loose
+  chapter files, duplicate candidates (two files for one volume or chapter, or
+  a book the series already owns), files whose number cannot be read and
+  unsupported formats. Nothing is recorded by a scan.
+- Each group is mapped explicitly to an existing series, a new local series,
+  or a catalogue work that is not in the library yet: **Add a work from the
+  catalogue** searches the catalogue and adds the chosen work as a new series,
+  as Add Series would, without a first search. When several series match a
+  name, for example two editions of one work, the preview says so and waits
+  for your choice. Duplicates are reported, never chosen for you.
+- **Adopt** records each volume and each loose chapter as owned at its
+  original path. New series are created unmonitored, and adopting starts no
+  search, grab or download. **Monitor the adopted series** is off by default;
+  turned on, every target series that is not monitored is switched to monitor
+  all its books, and the next monitor pass looks for the ones missing from
+  both libraries. Repeating a scan or an adoption changes nothing that is
+  already recorded.
+- A large folder is scanned and adopted in the background: the panel shows
+  how far it got and **Cancel** stops it at the next file or book. A small
+  folder answers at once. A cancelled adoption keeps the books it already
+  recorded; adopting again picks up the rest.
+- Adopted volumes and chapters count as owned for Wanted and duplicate
+  checks, so they are not downloaded again. A series can mix adopted books
+  with books Tankarr manages: once monitoring is on, a book missing from both
+  is acquired into the managed library as usual.
+- Deleting, replacing or organizing files never reaches an adopted book.
   Deleting a series with its files removes only its managed files.
-- If the folder is not mounted, its volumes are shown as unavailable and keep
+- If the folder is not mounted, its books are shown as unavailable and keep
   counting as owned; nothing is deleted or rewritten, and they come back when
   the folder does. **Forget this library** removes the folder and its adopted
-  volumes from Tankarr; the files stay where they are.
+  books from Tankarr; the files stay where they are.
 
-Read-only libraries adopt numbered volumes (CBZ, ZIP, CBR/RAR, PDF and folders
-of images). Loose chapter files are listed but not adopted, and adopted volumes
-are not yet opened by the built-in reader.
+Read-only libraries adopt CBZ, ZIP, CBR/RAR, PDF and folders of images. The
+built-in reader opens adopted CBZ/ZIP books and folders of pages straight from
+their original path, read-only, next to the managed books of the same series,
+with the same bookmarks. RAR and PDF books are not opened there: the reader
+would have to unpack or render them first, and Tankarr does not keep such
+copies of a read-only book. A book whose folder is not mounted, or whose file
+is gone, opens as unavailable instead of failing.
+
+Komga and Stump do not see adopted books through Tankarr. Tankarr keeps those
+readers in sync with the managed library only. Showing an adopted book there
+would mean placing a copy or a link to it inside the managed library, where
+organizing, replacing and deleting files could then reach it, or creating and
+driving a reader library on the read-only folder, whose scans and metadata
+features Tankarr does not control. To read a collection there, add its folder
+to Komga or Stump yourself as a separate library, mounted read-only.
 
 ## Audit files
 

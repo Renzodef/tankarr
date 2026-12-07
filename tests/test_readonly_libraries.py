@@ -11,17 +11,26 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
+import struct
+import tempfile
+import time
 import zipfile
+import zlib
 from pathlib import Path
 
 import pytest
+import respx
 from fastapi.testclient import TestClient
+from httpx import Response
 
 from tankarr.app import create_app
 from tankarr.config import Settings
 from tankarr.database import AdoptedFileProtected, Database
+from tankarr.importer import _rar_list, pdf_tools_available, rar_tool
+from tests.test_app_e2e import MB_URL, catalogue_payload
 from tests.test_importer import (
     PNG,
+    make_pdf,
     make_volume_zip,
     provision_library_identity,
     wait_until_ready,
@@ -189,13 +198,19 @@ def test_preview_reports_books_duplicates_unresolved_and_unsupported(
         "duplicate",
         "new",
     ]
-    assert groups["Loose"]["books"] == []
-    assert groups["Loose"]["unresolved"][0]["path"] == "Loose/Loose c001.cbz"
+    # A loose chapter file is a book of its own, keyed by chapter number.
+    assert [
+        (book["unit"], book["chapter"], book["status"])
+        for book in groups["Loose"]["books"]
+    ] == [("chapter", "1", "new")]
+    assert groups["Loose"]["unresolved"] == []
     unsupported = {item["path"]: item["reason"] for item in preview["unsupported"]}
     assert unsupported == {
         "Example Saga/Example Saga v09.cbz": "No pages found in this file",
         "Example Saga/notes.epub": "Unsupported format: .epub",
     }
+    assert preview["summary"]["volumes"] == 6
+    assert preview["summary"]["chapters"] == 1
     assert preview["summary"]["ambiguous"] == 1
     assert preview["summary"]["duplicates"] == 2
     assert preview["summary"]["unsupported"] == 2
@@ -233,12 +248,16 @@ def test_adoption_never_changes_a_read_only_root(
                             "key": keys["Folder Tale"],
                             "new_series": {"title": "Folder Tale", "language": "en"},
                         },
+                        {
+                            "key": keys["Loose"],
+                            "new_series": {"title": "Loose", "language": "en"},
+                        },
                     ]
                 },
             )
             assert adopted.status_code == 200, adopted.text
             result = adopted.json()
-            assert result["registered"] == 3
+            assert result["registered"] == 4
             assert result["errors"] == []
             saga_id = next(
                 item["manga_id"]
@@ -317,8 +336,36 @@ def test_adoption_never_changes_a_read_only_root(
             )
             assert deleted.status_code == 200, deleted.text
 
+            # The built-in reader streams adopted books from the root itself.
+            folder_id = next(
+                item["manga_id"]
+                for item in result["series"]
+                if item["title"] == "Folder Tale"
+            )
+            loose_id = next(
+                item["manga_id"]
+                for item in result["series"]
+                if item["title"] == "Loose"
+            )
+            for manga_id in (folder_id, loose_id):
+                book = client.get(f"/api/manga/{manga_id}/adopted-volumes").json()[
+                    "volumes"
+                ][0]
+                assert book["readable"] is True
+                opened = client.get(f"/api/reader/books/{book['chapter_id']}")
+                assert opened.status_code == 200, opened.text
+                assert opened.json()["page_count"] == 3
+                page = client.get(f"/api/reader/books/{book['chapter_id']}/pages/2")
+                assert page.status_code == 200
+                assert page.content == PNG
+                saved = client.put(
+                    f"/api/reader/series/{manga_id}/bookmark",
+                    json={"release_id": book["chapter_id"], "page_index": 1},
+                )
+                assert saved.status_code == 200, saved.text
+
             removed = client.delete(f"/api/readonly-libraries/{root['id']}").json()
-            assert removed["volumes_forgotten"] == 1
+            assert removed["volumes_forgotten"] == 2
             assert client.get("/api/readonly-libraries").json()["roots"] == []
             assert managed_files(app_settings.library_dir) == library_before
         after = snapshot(collection)
@@ -361,6 +408,15 @@ def test_a_missing_root_keeps_its_books_owned_and_unavailable(
         assert (
             client.get(f"/api/readonly-libraries/{root['id']}/scan").status_code == 409
         )
+        # The reader says the library is unavailable instead of failing.
+        book_id = volumes["volumes"][0]["chapter_id"]
+        for url in (
+            f"/api/reader/books/{book_id}",
+            f"/api/reader/books/{book_id}/pages/0",
+        ):
+            unavailable = client.get(url)
+            assert unavailable.status_code == 503
+            assert "not available" in unavailable.json()["detail"]
         # Still owned: an unmounted share never becomes a download backlog.
         assert database.preferred_missing_releases("saga") == []
         assert [c["downloaded"] for c in database.list_all_chapters("saga")].count(
@@ -380,10 +436,14 @@ def test_a_missing_root_keeps_its_books_owned_and_unavailable(
                 "manga_id": "saga",
                 "title": "Example Saga",
                 "volume": "1",
+                "chapter": None,
             }
         ]
         volumes = client.get(f"/api/readonly-libraries/{root['id']}/volumes").json()
         assert [item["state"] for item in volumes["volumes"]] == ["missing"]
+        missing = client.get(f"/api/reader/books/{book_id}")
+        assert missing.status_code == 404
+        assert "missing" in missing.json()["detail"]
 
 
 def test_mixed_series_wants_only_the_volumes_owned_nowhere(
@@ -482,3 +542,451 @@ def test_roots_cannot_overlap_where_tankarr_writes(
             service._confined_library_path(
                 collection / "Example Saga v01.cbz", service._library_root()
             )
+
+
+def chapter_release(manga_id: str, chapter: int) -> dict:
+    return {
+        "id": f"{manga_id}-chapter-{chapter}",
+        "chapter": str(chapter),
+        "volume": None,
+        "release_unit": "chapter",
+        "title": f"Chapter {chapter}",
+        "language": "en",
+        "provider": "prowlarr",
+        "groups": [],
+        "publish_at": None,
+        "source_url": f"https://indexer.example/{manga_id}/c{chapter}",
+    }
+
+
+def make_rar(path: Path, members: dict[str, bytes]) -> None:
+    """A stored (uncompressed) RAR 4 archive, written without the rar tool."""
+
+    def block(head_type: int, flags: int, body: bytes) -> bytes:
+        rest = struct.pack("<BHH", head_type, flags, 7 + len(body)) + body
+        return struct.pack("<H", zlib.crc32(rest) & 0xFFFF) + rest
+
+    data = b"Rar!\x1a\x07\x00" + block(0x73, 0, bytes(6))
+    for name, payload in members.items():
+        encoded = name.encode()
+        header = struct.pack(
+            "<IIBIIBBHI",
+            len(payload),
+            len(payload),
+            0,
+            zlib.crc32(payload),
+            0x5A210000,
+            20,
+            0x30,
+            len(encoded),
+            0x20,
+        )
+        data += block(0x74, 0x8000, header + encoded) + payload
+    data += block(0x7B, 0x4000, b"")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+def test_loose_chapters_are_adopted_and_count_as_owned(
+    tmp_path: Path, app_settings: Settings
+):
+    collection = tmp_path / "collection"
+    for name in ("Chapter Saga c001.cbz", "Chapter Saga c002.cbz"):
+        make_volume_zip(collection / "Chapter Saga" / name)
+    make_volume_zip(collection / "Chapter Saga" / "Chapter Saga c003.cbz")
+    make_volume_zip(collection / "Chapter Saga" / "Chapter Saga c003 (v2).cbz")
+    make_read_only(collection)
+    before = snapshot(collection)
+    try:
+        with TestClient(create_app(app_settings)) as client:
+            wait_until_ready(client)
+            database: Database = client.app.state.database
+            add_series(database, "saga", "Chapter Saga", "all")
+            database.upsert_chapters(
+                "saga", [chapter_release("saga", number) for number in range(1, 5)]
+            )
+            root = client.post(
+                "/api/readonly-libraries", json={"path": str(collection)}
+            ).json()
+            group = client.get(f"/api/readonly-libraries/{root['id']}/scan").json()[
+                "groups"
+            ][0]
+            assert group["mapping"] == "matched"
+            assert [(book["chapter"], book["status"]) for book in group["books"]] == [
+                ("1", "new"),
+                ("2", "new"),
+                ("3", "duplicate"),
+                ("3", "duplicate"),
+            ]
+            result = client.post(
+                f"/api/readonly-libraries/{root['id']}/adopt",
+                json={"groups": [{"key": group["key"], "target_manga_id": "saga"}]},
+            ).json()
+            assert result["registered"] == 2
+            assert result["duplicates"][0]["chapter"] == "3"
+            owned = {
+                chapter["chapter"]: chapter
+                for chapter in database.list_all_chapters("saga")
+                if chapter["downloaded"] and chapter["provider"] == "adopted"
+            }
+            assert set(owned) == {"1", "2"}
+            assert all(item["release_unit"] == "chapter" for item in owned.values())
+            assert all(item["library_path"] is None for item in owned.values())
+            # Wanted asks only for the chapters owned nowhere.
+            wanted = database.preferred_missing_releases("saga")
+            assert sorted(item["chapter"] for item in wanted) == ["3", "4"]
+            # A loose chapter is protected like an adopted volume.
+            refused = client.delete(f"/api/manga/saga/chapters/{owned['1']['id']}/file")
+            assert refused.status_code == 409
+            volumes = client.get("/api/manga/saga/adopted-volumes").json()["volumes"]
+            assert [(item["unit"], item["chapter"]) for item in volumes] == [
+                ("chapter", "1"),
+                ("chapter", "2"),
+            ]
+            with database.connect() as connection:
+                assert (
+                    connection.execute("SELECT COUNT(*) FROM download_job").fetchone()[
+                        0
+                    ]
+                    == 0
+                )
+        after = snapshot(collection)
+    finally:
+        make_writable(collection)
+    assert after == before
+
+
+def test_monitor_switch_is_opt_in(tmp_path: Path, app_settings: Settings):
+    collection = tmp_path / "collection"
+    make_volume_zip(collection / "Quiet Saga" / "Quiet Saga v01.cbz")
+    make_volume_zip(collection / "Loud Saga" / "Loud Saga v01.cbz")
+    with TestClient(create_app(app_settings)) as client:
+        wait_until_ready(client)
+        database: Database = client.app.state.database
+        add_series(database, "quiet", "Quiet Saga", "none")
+        add_series(database, "loud", "Loud Saga", "none")
+        database.upsert_chapters("loud", [volume_release("loud", 2)])
+        root = client.post(
+            "/api/readonly-libraries", json={"path": str(collection)}
+        ).json()
+        keys = {
+            group["title"]: group["key"]
+            for group in client.get(
+                f"/api/readonly-libraries/{root['id']}/scan"
+            ).json()["groups"]
+        }
+        default = client.post(
+            f"/api/readonly-libraries/{root['id']}/adopt",
+            json={"groups": [{"key": keys["Quiet Saga"], "target_manga_id": "quiet"}]},
+        ).json()
+        assert default["series"][0]["monitored"] is False
+        assert database.get_manga("quiet")["monitor_mode"] == "none"
+
+        opted_in = client.post(
+            f"/api/readonly-libraries/{root['id']}/adopt",
+            json={
+                "groups": [{"key": keys["Loud Saga"], "target_manga_id": "loud"}],
+                "monitor": True,
+            },
+        ).json()
+        assert opted_in["series"][0]["monitored"] is True
+        assert database.get_manga("loud")["monitor_mode"] == "all"
+        assert [
+            item["volume"] for item in database.preferred_missing_releases("loud")
+        ] == ["2"]
+        # Monitoring is turned on; acquiring is left to the monitor pass.
+        with database.connect() as connection:
+            assert (
+                connection.execute("SELECT COUNT(*) FROM download_job").fetchone()[0]
+                == 0
+            )
+
+
+@respx.mock
+def test_a_group_maps_to_a_catalogue_work_not_yet_in_the_library(tmp_path: Path):
+    respx.get(f"{MB_URL}/series/377").mock(
+        return_value=Response(200, json={"data": catalogue_payload()})
+    )
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        library_dir=tmp_path / "library",
+        mangabaka_api_url=MB_URL,
+        metadata_enabled=False,
+        monitor_enabled=False,
+    )
+    provision_library_identity(settings)
+    collection = tmp_path / "collection"
+    make_volume_zip(collection / "Shelf Copy" / "Shelf Copy v01.cbz")
+    make_read_only(collection)
+    before = snapshot(collection)
+    try:
+        with TestClient(create_app(settings)) as client:
+            wait_until_ready(client)
+            client.app.state.providers.clear()
+            root = client.post(
+                "/api/readonly-libraries", json={"path": str(collection)}
+            ).json()
+            group = client.get(f"/api/readonly-libraries/{root['id']}/scan").json()[
+                "groups"
+            ][0]
+            assert group["mapping"] == "new"
+            adopted = client.post(
+                f"/api/readonly-libraries/{root['id']}/adopt",
+                json={
+                    "groups": [
+                        {
+                            "key": group["key"],
+                            "catalogue": {"id": "mb:377", "language": "en"},
+                        }
+                    ]
+                },
+            )
+            assert adopted.status_code == 200, adopted.text
+            result = adopted.json()
+            assert result["errors"] == []
+            assert result["registered"] == 1
+            series = client.app.state.database.get_manga(
+                result["series"][0]["manga_id"]
+            )
+            assert series["provider"] == "catalogue"
+            assert series["title"] == "Tankarr Test"
+            assert series["monitor_mode"] == "none"
+            # Exactly one target per group.
+            refused = client.post(
+                f"/api/readonly-libraries/{root['id']}/adopt",
+                json={
+                    "groups": [
+                        {
+                            "key": group["key"],
+                            "target_manga_id": series["id"],
+                            "catalogue": {"id": "mb:377", "language": "en"},
+                        }
+                    ]
+                },
+            ).json()
+            assert refused["registered"] == 0
+            assert "Choose an existing series" in refused["errors"][0]["error"]
+        after = snapshot(collection)
+    finally:
+        make_writable(collection)
+    assert after == before
+
+
+def poll_job(client: TestClient, job_id: str, *, until: set[str]) -> dict:
+    job: dict = {}
+    for _ in range(500):
+        job = client.get(f"/api/readonly-libraries/jobs/{job_id}").json()
+        if job["state"] in until:
+            return job
+        time.sleep(0.01)
+    raise AssertionError(f"Job stayed {job.get('state')}")
+
+
+def test_large_scans_and_adoptions_run_as_cancellable_jobs(
+    tmp_path: Path, app_settings: Settings, monkeypatch: pytest.MonkeyPatch
+):
+    collection = tmp_path / "collection"
+    for title in ("Alpha Saga", "Beta Saga"):
+        for volume in (1, 2):
+            make_volume_zip(collection / title / f"{title} v{volume:02d}.cbz")
+    make_read_only(collection)
+    before = snapshot(collection)
+    try:
+        with TestClient(create_app(app_settings)) as client:
+            wait_until_ready(client)
+            libraries = client.app.state.readonly_libraries
+            root = client.post(
+                "/api/readonly-libraries", json={"path": str(collection)}
+            ).json()
+            jobs = f"/api/readonly-libraries/{root['id']}/jobs"
+
+            # A small scan answers within the request.
+            quick = client.post(jobs, json={"kind": "scan"}).json()
+            assert quick["state"] == "completed"
+            assert quick["result"]["summary"]["volumes"] == 4
+            keys = {group["title"]: group["key"] for group in quick["result"]["groups"]}
+
+            # A long one keeps running, reports progress and stops on request.
+            original = libraries._scan_groups
+
+            def endless(root_path, progress=None):
+                progress.start("scanning", None)
+                for _ in range(2000):
+                    progress.check()
+                    progress.done += 1
+                    time.sleep(0.005)
+                return original(root_path, progress)
+
+            monkeypatch.setattr(libraries, "_scan_groups", endless)
+            running = client.post(jobs, json={"kind": "scan", "wait_seconds": 0}).json()
+            assert running["state"] == "running"
+            assert running["progress"]["phase"] == "scanning"
+            busy = client.post(jobs, json={"kind": "scan", "wait_seconds": 0})
+            assert busy.status_code == 409
+            client.delete(f"/api/readonly-libraries/jobs/{running['id']}")
+            cancelled = poll_job(client, running["id"], until={"cancelled", "failed"})
+            assert cancelled["state"] == "cancelled"
+            assert cancelled["result"] is None
+            monkeypatch.setattr(libraries, "_scan_groups", original)
+
+            # Cancelling an adoption keeps what it already recorded.
+            register = libraries._register_group
+
+            def register_then_cancel(*args, **kwargs):
+                outcome = register(*args, **kwargs)
+                args[-1].cancel_event.set()
+                return outcome
+
+            monkeypatch.setattr(libraries, "_register_group", register_then_cancel)
+            stopped = client.post(
+                jobs,
+                json={
+                    "kind": "adopt",
+                    "wait_seconds": 10,
+                    "groups": [
+                        {
+                            "key": keys["Alpha Saga"],
+                            "new_series": {"title": "Alpha Saga", "language": "en"},
+                        },
+                        {
+                            "key": keys["Beta Saga"],
+                            "new_series": {"title": "Beta Saga", "language": "en"},
+                        },
+                    ],
+                },
+            ).json()
+            assert stopped["state"] == "cancelled"
+            assert stopped["result"]["registered"] == 2
+            assert [item["title"] for item in stopped["result"]["series"]] == [
+                "Alpha Saga"
+            ]
+            monkeypatch.setattr(libraries, "_register_group", register)
+
+            # Adopting again picks up the rest.
+            finished = client.post(
+                jobs,
+                json={
+                    "kind": "adopt",
+                    "wait_seconds": 10,
+                    "groups": [
+                        {
+                            "key": keys["Beta Saga"],
+                            "new_series": {"title": "Beta Saga", "language": "en"},
+                        }
+                    ],
+                },
+            ).json()
+            assert finished["state"] == "completed"
+            assert finished["result"]["registered"] == 2
+            assert finished["progress"] == {"phase": "adopting", "done": 1, "total": 1}
+            assert client.get("/api/readonly-libraries/jobs/unknown").status_code == 404
+        after = snapshot(collection)
+    finally:
+        make_writable(collection)
+    assert after == before
+
+
+def rar_reader_works() -> bool:
+    """Whether this host has a RAR reader Tankarr can drive (bsdtar, unar...)."""
+
+    if rar_tool() is None:
+        return False
+    with tempfile.TemporaryDirectory() as temporary:
+        probe = Path(temporary) / "probe.cbr"
+        make_rar(probe, {"p001.png": PNG})
+        return _rar_list(probe) == ["p001.png"]
+
+
+@pytest.mark.skipif(not rar_reader_works(), reason="No working RAR reader installed")
+def test_rar_books_are_scanned_and_adopted_without_writing(
+    tmp_path: Path, app_settings: Settings
+):
+    collection = tmp_path / "collection"
+    make_rar(
+        collection / "Rar Saga" / "Rar Saga v01.cbr",
+        {f"p{index:03d}.png": PNG for index in range(1, 4)},
+    )
+    make_read_only(collection)
+    before = snapshot(collection)
+    try:
+        with TestClient(create_app(app_settings)) as client:
+            wait_until_ready(client)
+            root = client.post(
+                "/api/readonly-libraries", json={"path": str(collection)}
+            ).json()
+            preview = client.get(f"/api/readonly-libraries/{root['id']}/scan").json()
+            assert preview["unsupported"] == []
+            group = preview["groups"][0]
+            assert [
+                (book["volume"], book["format"], book["images"])
+                for book in group["books"]
+            ] == [("1", "rar", 3)]
+            result = client.post(
+                f"/api/readonly-libraries/{root['id']}/adopt",
+                json={
+                    "groups": [
+                        {
+                            "key": group["key"],
+                            "new_series": {"title": "Rar Saga", "language": "en"},
+                        }
+                    ]
+                },
+            ).json()
+            assert result["registered"] == 1
+            book = client.get(f"/api/readonly-libraries/{root['id']}/volumes").json()[
+                "volumes"
+            ][0]
+            assert (book["format"], book["readable"]) == ("rar", False)
+            # The reader declines it plainly; nothing is unpacked into the root.
+            declined = client.get(f"/api/reader/books/{book['chapter_id']}")
+            assert declined.status_code == 415
+        after = snapshot(collection)
+    finally:
+        make_writable(collection)
+    assert after == before
+
+
+@pytest.mark.skipif(not pdf_tools_available(), reason="Poppler is not installed")
+def test_pdf_books_are_scanned_and_adopted_without_writing(
+    tmp_path: Path, app_settings: Settings
+):
+    collection = tmp_path / "collection"
+    make_pdf(collection / "Pdf Saga" / "Pdf Saga v02.pdf", pages=3)
+    make_read_only(collection)
+    before = snapshot(collection)
+    try:
+        with TestClient(create_app(app_settings)) as client:
+            wait_until_ready(client)
+            root = client.post(
+                "/api/readonly-libraries", json={"path": str(collection)}
+            ).json()
+            preview = client.get(f"/api/readonly-libraries/{root['id']}/scan").json()
+            assert preview["unsupported"] == []
+            group = preview["groups"][0]
+            assert [
+                (book["volume"], book["format"], book["images"])
+                for book in group["books"]
+            ] == [("2", "pdf", 3)]
+            result = client.post(
+                f"/api/readonly-libraries/{root['id']}/adopt",
+                json={
+                    "groups": [
+                        {
+                            "key": group["key"],
+                            "new_series": {"title": "Pdf Saga", "language": "en"},
+                        }
+                    ]
+                },
+            ).json()
+            assert result["registered"] == 1
+            book = client.get(f"/api/readonly-libraries/{root['id']}/volumes").json()[
+                "volumes"
+            ][0]
+            assert (book["format"], book["readable"]) == ("pdf", False)
+            assert (
+                client.get(f"/api/reader/books/{book['chapter_id']}").status_code == 415
+            )
+        after = snapshot(collection)
+    finally:
+        make_writable(collection)
+    assert after == before
