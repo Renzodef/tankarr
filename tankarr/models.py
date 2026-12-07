@@ -182,6 +182,12 @@ class TorrentGrabRequest(BaseModel):
     release_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$")
 
 
+class TorrentAdoptRequest(BaseModel):
+    """The series a torrent added to qBittorrent by hand belongs to."""
+
+    manga_id: str = Field(min_length=1, max_length=200)
+
+
 class AssignedBook(BaseModel):
     """What the operator says one file in a release actually is."""
 

@@ -293,6 +293,18 @@ kept for the recycle-bin retention period. See
 and [Download clients](installation.md#download-clients) for a complete
 example.
 
+### Torrents added by hand
+
+When Tankarr's search does not find a release, you can find it on an indexer
+yourself and add it to qBittorrent in Tankarr's category. Tankarr never removes
+or moves such a torrent. Activity lists it under **Torrents added by hand**
+with a guess of its series: choose the series and press **Adopt**. From then on
+it is an ordinary download: its progress shows in the queue, and when it
+finishes it goes through the same import checks and completed-torrent action as
+a release Tankarr grabbed itself. Adoption needs a series with the English
+language profile. A torrent in another category is not listed: move it to
+Tankarr's category first.
+
 ### Numbering in mixed packs
 
 Tankarr preserves explicit volume and chapter markers, including `(v02)` and

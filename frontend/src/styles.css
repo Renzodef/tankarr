@@ -5117,3 +5117,32 @@ select.input option {
   font-weight: 600;
   text-decoration: underline;
 }
+
+.foreign-torrents {
+  margin-bottom: 1rem;
+}
+
+.foreign-torrent-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.foreign-torrent {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(10rem, 16rem) auto;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.foreign-torrent strong {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .foreign-torrent {
+    grid-template-columns: 1fr;
+  }
+}

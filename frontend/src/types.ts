@@ -904,6 +904,18 @@ export type ChapterAutomaticSearchResponse = {
   errors: string[];
 };
 
+/** A torrent in Tankarr's qBittorrent category that no download tracks. */
+export type ForeignTorrent = {
+  info_hash: string;
+  name: string;
+  size_bytes: number;
+  progress: number;
+  state: string;
+  added_on: number | null;
+  volume_hint: string | null;
+  chapter_hint: string | null;
+};
+
 export type TorrentDownload = {
   id: number;
   manga_id: string;

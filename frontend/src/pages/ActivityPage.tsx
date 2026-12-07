@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { SeriesFilter } from "../components/SeriesFilter";
 import { LoadError } from "../components/LoadError";
+import ForeignTorrents from "../components/ForeignTorrents";
 import {
   Cover,
   EmptyState,
@@ -438,6 +439,7 @@ export default function ActivityPage() {
           {health.download_worker.error ? `: ${health.download_worker.error}` : "."}
         </div>
       ) : null}
+      <ForeignTorrents onAdopted={() => void refreshTorrents()} />
       {sections.length ? (
         <div className="list-controls" aria-label={t("Filter and sort activity queue")}>
           <div className="list-control-fields">
