@@ -1744,7 +1744,15 @@ class ReleaseMonitor:
         torrents = self.torrents
         pooled: dict[str, dict[str, Any]] = {}
         errors: list[str] = []
-        for query in chapter_queries(str(manga["title"]), chapter, publishers):
+        # Complete volumes only: never ask the indexers for the chapter
+        # itself; go straight to the book that holds it.
+        volumes_only = bool(getattr(self.database, "enforce_complete_volumes", False))
+        queries = (
+            []
+            if volumes_only
+            else chapter_queries(str(manga["title"]), chapter, publishers)
+        )
+        for query in queries:
             try:
                 # Indexers only: archive.org holds whole books and is asked
                 # once per pass by the book rung, never chapter by chapter.
@@ -1798,7 +1806,7 @@ class ReleaseMonitor:
                     outcome=ERROR,
                     detail=f"{type(exc).__name__}: {exc}"[:200],
                 )
-        else:
+        elif not volumes_only:
             reviewed = any(release.get("_review") for release in pooled.values())
             outcome = AMBIGUOUS if reviewed else ERROR if errors else NOT_OFFERED
             self.database.record_wanted_attempt(

@@ -525,6 +525,8 @@ class TankarrService:
         language: str,
         monitor_mode: str,
         provider_name: str | None = None,
+        *,
+        series_unit: str = "automatic",
     ) -> dict[str, Any]:
         async with self._mutation_lock:
             self.assert_mutations_allowed()
@@ -537,6 +539,13 @@ class TankarrService:
             if mode in FUTURE_MONITOR_MODES and not allowed:
                 raise FutureMonitoringUnavailable(reason)
             saved = self.database.upsert_manga(manga, language, mode)
+            # The operator's unit is saved with the series, before the first
+            # search: the add-time backlog must not queue the other unit.
+            chosen_unit = normalize_series_unit(series_unit)
+            if chosen_unit:
+                self.database.update_manga(
+                    saved["id"], {"series_unit_override": chosen_unit}
+                )
             self.database.upsert_chapters(
                 manga_id,
                 chapters,

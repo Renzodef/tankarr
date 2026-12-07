@@ -127,6 +127,11 @@ class Settings(BaseSettings):
     # unit on the series is left alone. Downloaded chapter files stay.
     auto_unit_strategy: bool = True
     assemble_books_automatically: bool = False
+    # A policy, not a preference: no acquisition path (add-time search,
+    # source refresh, Wanted, slot search, failover, retry, recovery) may
+    # queue a chapter or fall back to another language. Missing volumes stay
+    # Wanted until a whole volume is offered.
+    enforce_complete_volumes: bool = False
     source_priority_fresh: str = ""
     source_priority_backfill: str = ""
     suwayomi_enabled: bool = False

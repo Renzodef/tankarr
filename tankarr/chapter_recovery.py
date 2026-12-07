@@ -15,6 +15,7 @@ from fastapi import FastAPI, HTTPException, Query
 from tankarr.database import ReleaseBlocked
 from tankarr.series_units import load_series_units
 from tankarr.service import LibraryUnavailable, RecoveryBlocked
+from tankarr.volume_policy import POLICY_NAME, VolumesOnlyRefusal
 
 
 class ChapterRecovery:
@@ -26,6 +27,11 @@ class ChapterRecovery:
 
     def preview(self, manga_id: str) -> dict[str, Any]:
         manga = self.database.get_manga(manga_id)
+        if self.database.enforce_complete_volumes:
+            raise VolumesOnlyRefusal(
+                f"{POLICY_NAME} is enabled in Settings: chapters are never "
+                "downloaded, and missing volumes stay Wanted"
+            )
         groups = load_series_units(self.database, manga_id)
         if groups.get("form") != "volumes":
             raise ValueError("Use the normal chapter search for a chapter series")

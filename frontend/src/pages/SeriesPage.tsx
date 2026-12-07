@@ -904,11 +904,15 @@ export default function SeriesPage({ id }: { id: string }) {
 
       {unitsError ? <LoadError message={unitsError} retryLabel={t("Retry books and chapters")} retry={() => void load(true)} loading={loading} hasData={Boolean(units?.manga_id === manga.id)} /> : null}
       <TranslationPanel key={manga.id} manga={manga} />
+      {manga.complete_volumes_only ? <div className="banner banner-info" role="status" data-testid="complete-volumes-only">
+        <Icon name="info" />
+        {t("Complete volumes only: chapter releases and releases in another language are never queued for this series. A missing volume stays Wanted until a whole volume is offered.")}
+      </div> : null}
       {units?.manga_id === manga.id && units.form === "volumes" ? <section className="banner banner-info">
         {units.map_confidence?.level !== "exact" ? <p>{t("Book boundaries are missing or incomplete. Whole volumes can still be downloaded. Confirm a map before assembling chapters.")}</p> : null}
         <div className="toolbar-group">
           <button className="btn" onClick={() => setShowChapterMap(true)}>{t("Compile or import map")}</button>
-          <button className="btn" onClick={() => setShowChapterRecovery(true)}>{t("Download chapters anyway")}</button>
+          {manga.complete_volumes_only ? null : <button className="btn" onClick={() => setShowChapterRecovery(true)}>{t("Download chapters anyway")}</button>}
         </div>
       </section> : null}
       {units?.manga_id === manga.id ? <SeriesUnitGroups
