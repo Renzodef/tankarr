@@ -4304,14 +4304,23 @@ class Database:
             # to fill, not the releases to grab: keeping only them would hand
             # the slot to whichever source happened to publish last, ignoring
             # the ranking, the blocks and the sources that keep failing.
-            expanded: set[str] = set()
-            for candidate_id in selected_ids:
-                try:
-                    expanded.update(self.slot_release_ids(manga_id, candidate_id))
-                except KeyError:
-                    continue
-                expanded.add(candidate_id)
-            selected_ids = expanded or selected_ids
+            offered_volume_scoped = volume_scoped_numbering(offered_chapters)
+            keys_by_id = {
+                str(release["id"]): self._logical_chapter_key(
+                    release, volume_scoped=offered_volume_scoped
+                )
+                for release in offered_chapters
+            }
+            selected_keys = {
+                keys_by_id[chapter_id]
+                for chapter_id in selected_ids
+                if chapter_id in keys_by_id
+            }
+            selected_ids.update(
+                chapter_id
+                for chapter_id, key in keys_by_id.items()
+                if key in selected_keys
+            )
         owned_volumes = {
             str(canonical_number(chapter.get("volume")))
             for chapter in (all_chapters if continuing or unit_override else chapters)
