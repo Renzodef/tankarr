@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { Icon, LANGUAGES, Spinner, useApp } from "../components";
 import { msg, t, tn } from "../i18n";
@@ -7,13 +7,19 @@ import type {
   AdoptResult,
   AdoptedVolume,
   Manga,
+  ReadOnlyBook,
   ReadOnlyBookStatus,
+  ReadOnlyDuplicate,
   ReadOnlyGroup,
+  ReadOnlyJob,
   ReadOnlyLibraryRoot,
   ReadOnlyScan,
+  WorkGroup,
 } from "../types";
 
 const NEW_SERIES = "__new_local_series__";
+const CATALOGUE = "__catalogue_work__";
+const POLL_MS = 1000;
 
 const STATUS_LABELS: Record<ReadOnlyBookStatus, string> = {
   new: msg("New"),
@@ -40,12 +46,27 @@ const VOLUME_STATES: Record<AdoptedVolume["state"], string> = {
   root_unavailable: msg("Library unavailable"),
 };
 
+type CatalogueChoice = { query: string; results: WorkGroup[] | null; id: string };
+
 function statusLabel(status: ReadOnlyBookStatus) {
   return t(STATUS_LABELS[status]);
 }
 
 function volumeStateLabel(state: AdoptedVolume["state"]) {
   return t(VOLUME_STATES[state]);
+}
+
+function bookLabel(book: { unit?: string; volume?: string | null; chapter?: string | null }) {
+  if (book.unit === "chapter" || (book.unit === undefined && book.chapter)) {
+    return t("Chapter {chapter}", { chapter: book.chapter ?? "" });
+  }
+  return t("Volume {volume}", { volume: book.volume ?? "" });
+}
+
+function duplicateLabel(item: ReadOnlyDuplicate) {
+  return item.chapter
+    ? t("Chapter {chapter} not adopted: {reason}", { chapter: item.chapter, reason: item.reason })
+    : t("Volume {volume} not adopted: {reason}", { volume: item.volume ?? "", reason: item.reason });
 }
 
 function mappingLabel(group: ReadOnlyGroup) {
@@ -55,8 +76,19 @@ function mappingLabel(group: ReadOnlyGroup) {
   return t("No matching series");
 }
 
+function progressLabel(job: ReadOnlyJob<unknown>) {
+  const { phase, done, total } = job.progress;
+  if (phase === "scanning") return t("Reading the folder: {done} entries so far", { done });
+  if (phase === "classifying") return t("Sorting series: {done} of {total}", { done, total: total ?? "?" });
+  return t("Adopting series: {done} of {total}", { done, total: total ?? "?" });
+}
+
 function initialTarget(group: ReadOnlyGroup) {
   return group.suggested_manga_id ?? (group.mapping === "new" ? NEW_SERIES : "");
+}
+
+function hasNewBooks(group: ReadOnlyGroup) {
+  return group.books.some((book: ReadOnlyBook) => book.status === "new" || book.status === "changed");
 }
 
 export default function ReadOnlyLibraries({ library }: { library: Manga[] }) {
@@ -67,9 +99,20 @@ export default function ReadOnlyLibraries({ library }: { library: Manga[] }) {
   const [scan, setScan] = useState<ReadOnlyScan | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [targets, setTargets] = useState<Record<string, string>>({});
+  const [catalogue, setCatalogue] = useState<Record<string, CatalogueChoice>>({});
   const [language, setLanguage] = useState("en");
+  const [monitor, setMonitor] = useState(false);
   const [result, setResult] = useState<AdoptResult | null>(null);
   const [volumes, setVolumes] = useState<{ root: ReadOnlyLibraryRoot; items: AdoptedVolume[] } | null>(null);
+  const [job, setJob] = useState<ReadOnlyJob<unknown> | null>(null);
+  const alive = useRef(true);
+
+  useEffect(
+    () => () => {
+      alive.current = false;
+    },
+    [],
+  );
 
   const sortedLibrary = useMemo(
     () => [...library].sort((left, right) => left.title.localeCompare(right.title)),
@@ -98,6 +141,44 @@ export default function ReadOnlyLibraries({ library }: { library: Manga[] }) {
     } finally {
       setBusy(false);
     }
+  };
+
+  // A small library answers within the request; a large one runs as a job
+  // that is followed here and can be cancelled.
+  const follow = async <Result,>(started: ReadOnlyJob<Result>): Promise<ReadOnlyJob<Result>> => {
+    let current = started;
+    while (current.state === "running" && alive.current) {
+      setJob(current as ReadOnlyJob<unknown>);
+      await new Promise((resolve) => window.setTimeout(resolve, POLL_MS));
+      current = await api.readOnlyLibraryJob<Result>(current.id);
+    }
+    setJob(null);
+    if (current.state === "failed") throw new Error(current.error ?? t("The job failed"));
+    return current;
+  };
+
+  const cancelJob = () => {
+    if (!job) return;
+    void api.readOnlyLibraryJobCancel(job.id).catch((caught) => notify("error", String(caught)));
+  };
+
+  const showPreview = (preview: ReadOnlyScan, preselect: boolean) => {
+    setScan(preview);
+    setTargets(Object.fromEntries(preview.groups.map((group) => [group.key, initialTarget(group)])));
+    setCatalogue({});
+    setSelected(
+      new Set(
+        preselect
+          ? preview.groups.filter(hasNewBooks).filter((group) => group.mapping !== "ambiguous").map((group) => group.key)
+          : [],
+      ),
+    );
+  };
+
+  const scanPreview = async (rootId: string) => {
+    const finished = await follow(await api.readOnlyLibraryScanJob(rootId));
+    if (finished.state === "cancelled") notify("info", t("Scan cancelled."));
+    return finished.result;
   };
 
   const addRoot = () =>
@@ -130,17 +211,8 @@ export default function ReadOnlyLibraries({ library }: { library: Manga[] }) {
     run(async () => {
       setResult(null);
       setVolumes(null);
-      const preview = await api.readOnlyLibraryScan(root.id);
-      setScan(preview);
-      setTargets(Object.fromEntries(preview.groups.map((group) => [group.key, initialTarget(group)])));
-      setSelected(
-        new Set(
-          preview.groups
-            .filter((group) => group.books.some((book) => book.status === "new" || book.status === "changed"))
-            .filter((group) => group.mapping !== "ambiguous")
-            .map((group) => group.key),
-        ),
-      );
+      const preview = await scanPreview(root.id);
+      if (preview) showPreview(preview, true);
     });
 
   const showVolumes = (root: ReadOnlyLibraryRoot) =>
@@ -150,23 +222,26 @@ export default function ReadOnlyLibraries({ library }: { library: Manga[] }) {
     });
 
   const chosen = scan ? scan.groups.filter((group) => selected.has(group.key)) : [];
-  const unmapped = chosen.filter((group) => !targets[group.key]);
+  const unmapped = chosen.filter(
+    (group) => !targets[group.key] || (targets[group.key] === CATALOGUE && !catalogue[group.key]?.id),
+  );
+
+  const adoptRequest = (group: ReadOnlyGroup): AdoptGroupRequest => {
+    const target = targets[group.key];
+    if (target === NEW_SERIES) return { key: group.key, new_series: { title: group.title, language, authors: group.authors } };
+    if (target === CATALOGUE) return { key: group.key, catalogue: { id: catalogue[group.key].id, language } };
+    return { key: group.key, target_manga_id: target };
+  };
 
   const adopt = () =>
     run(async () => {
       if (!scan) return;
-      const groups: AdoptGroupRequest[] = chosen.map((group) =>
-        targets[group.key] === NEW_SERIES
-          ? { key: group.key, new_series: { title: group.title, language, authors: group.authors } }
-          : { key: group.key, target_manga_id: targets[group.key] },
-      );
-      const adopted = await api.readOnlyLibraryAdopt(scan.root.id, groups);
-      setResult(adopted);
+      const finished = await follow(await api.readOnlyLibraryAdoptJob(scan.root.id, chosen.map(adoptRequest), monitor));
+      if (finished.result) setResult(finished.result);
+      if (finished.state === "cancelled") notify("info", t("Adoption cancelled. What was already adopted stays adopted."));
       await refresh();
-      const preview = await api.readOnlyLibraryScan(scan.root.id);
-      setScan(preview);
-      setTargets(Object.fromEntries(preview.groups.map((group) => [group.key, initialTarget(group)])));
-      setSelected(new Set());
+      const preview = await scanPreview(scan.root.id);
+      if (preview) showPreview(preview, false);
     });
 
   const toggle = (key: string) =>
@@ -177,13 +252,32 @@ export default function ReadOnlyLibraries({ library }: { library: Manga[] }) {
       return next;
     });
 
+  const chooseTarget = (group: ReadOnlyGroup, value: string) => {
+    setTargets((current) => ({ ...current, [group.key]: value }));
+    if (value === CATALOGUE && !catalogue[group.key]) {
+      setCatalogue((current) => ({ ...current, [group.key]: { query: group.title, results: null, id: "" } }));
+    }
+  };
+
+  const updateCatalogue = (key: string, change: Partial<CatalogueChoice>) =>
+    setCatalogue((current) => ({ ...current, [key]: { ...current[key], ...change } }));
+
+  const searchCatalogue = (key: string) =>
+    run(async () => {
+      const query = catalogue[key]?.query.trim() ?? "";
+      if (query.length < 2) return;
+      const response = await api.search(query);
+      const works = (response.works ?? []).filter((work) => work.provider === "catalogue");
+      updateCatalogue(key, { results: works, id: works[0]?.id ?? "" });
+    });
+
   return (
     <section className="panel readonly-libraries">
       <header className="readonly-heading">
         <h2>{t("Read-only libraries")}</h2>
         <p className="muted small">
           {t(
-            "Adopt an existing collection in place. Tankarr reads it and records its volumes as owned, without copying, moving, renaming or changing any file. New downloads still go to the managed library.",
+            "Adopt an existing collection in place. Tankarr reads it and records its volumes and chapters as owned, without copying, moving, renaming or changing any file. New downloads still go to the managed library.",
           )}
         </p>
       </header>
@@ -216,7 +310,7 @@ export default function ReadOnlyLibraries({ library }: { library: Manga[] }) {
                   <span className={`pill ${root.available ? "pill-success" : "pill-danger"}`}>
                     {root.available ? t("Available") : t("Unavailable")}
                   </span>{" "}
-                  {tn(root.volumes, "{count} adopted volume", "{count} adopted volumes")}
+                  {tn(root.volumes, "{count} adopted book", "{count} adopted books")}
                   {root.writable ? (
                     <span className="warn-text">
                       {" · "}
@@ -241,18 +335,34 @@ export default function ReadOnlyLibraries({ library }: { library: Manga[] }) {
         </ul>
       )}
 
+      {job ? (
+        <div className="readonly-job small" role="status">
+          <Spinner /> <span>{progressLabel(job)}</span>{" "}
+          <button type="button" className="btn" onClick={cancelJob}>
+            {t("Cancel")}
+          </button>
+        </div>
+      ) : null}
+
       {result ? (
         <div className="readonly-result small">
           <strong>
-            {t("Adopted {registered} volumes ({updated} updated, {unchanged} already adopted).", {
+            {t("Adopted {registered} books ({updated} updated, {unchanged} already adopted).", {
               registered: result.registered,
               updated: result.updated,
               unchanged: result.unchanged,
             })}
           </strong>
+          {result.series
+            .filter((item) => item.monitored)
+            .map((item) => (
+              <div key={item.manga_id} className="muted">
+                {t("{title} is monitored.", { title: item.title })}
+              </div>
+            ))}
           {result.duplicates.map((item) => (
-            <div key={`${item.volume}-${item.paths.join("|")}`} className="warn-text">
-              {t("Volume {volume} not adopted: {reason}", { volume: item.volume, reason: item.reason })} · {item.paths.join(", ")}
+            <div key={`${item.volume ?? ""}-${item.chapter ?? ""}-${item.paths.join("|")}`} className="warn-text">
+              {duplicateLabel(item)} · {item.paths.join(", ")}
             </div>
           ))}
           {[...result.conflicts, ...result.unresolved].map((item) => (
@@ -273,19 +383,31 @@ export default function ReadOnlyLibraries({ library }: { library: Manga[] }) {
           <thead>
             <tr>
               <th>{t("Series")}</th>
-              <th>{t("Volume")}</th>
+              <th>{t("Book")}</th>
               <th>{t("Location")}</th>
               <th>{t("State")}</th>
+              <th>{t("Read")}</th>
             </tr>
           </thead>
           <tbody>
             {volumes.items.map((item) => (
               <tr key={item.chapter_id}>
                 <td>{item.series_title}</td>
-                <td>{item.volume}</td>
+                <td>{bookLabel(item)}</td>
                 <td className="muted small">{item.relative_path}</td>
                 <td>
                   <span className={`pill ${item.available ? "pill-success" : "pill-danger"}`}>{volumeStateLabel(item.state)}</span>
+                </td>
+                <td>
+                  {item.readable && item.available ? (
+                    <a className="btn" href={`#/reader/${encodeURIComponent(item.chapter_id)}`}>
+                      <Icon name="comics" /> {t("Read")}
+                    </a>
+                  ) : (
+                    <span className="muted small">
+                      {item.readable ? t("Unavailable") : t("Not readable in the built-in reader")}
+                    </span>
+                  )}
                 </td>
               </tr>
             ))}
@@ -297,9 +419,10 @@ export default function ReadOnlyLibraries({ library }: { library: Manga[] }) {
         <div className="readonly-preview">
           <div className="toolbar-group readonly-preview-actions">
             <span className="muted small">
-              {t("{series} series · {volumes} volumes · {fresh} new · {duplicates} duplicates · {unresolved} unresolved · {unsupported} unsupported", {
+              {t("{series} series · {volumes} volumes · {chapters} chapters · {fresh} new · {duplicates} duplicates · {unresolved} unresolved · {unsupported} unsupported", {
                 series: scan.summary.series,
                 volumes: scan.summary.volumes,
+                chapters: scan.summary.chapters ?? 0,
                 fresh: scan.summary.new,
                 duplicates: scan.summary.duplicates,
                 unresolved: scan.summary.unresolved,
@@ -316,6 +439,10 @@ export default function ReadOnlyLibraries({ library }: { library: Manga[] }) {
                 ))}
               </select>
             </label>
+            <label className="checkbox-row">
+              <input type="checkbox" checked={monitor} onChange={(event) => setMonitor(event.target.checked)} disabled={busy} />
+              {t("Monitor the adopted series")}
+            </label>
             <button
               type="button"
               className="btn btn-primary"
@@ -326,12 +453,15 @@ export default function ReadOnlyLibraries({ library }: { library: Manga[] }) {
             </button>
           </div>
           <p className="muted small">
-            {t("New series are created unmonitored. Adopting starts no search or download; turn monitoring on for a series to acquire its missing volumes.")}
+            {monitor
+              ? t("Series that are not monitored will monitor all their books: the next monitor pass looks for the ones missing from both libraries. Adopting itself starts no search or download.")
+              : t("New series are created unmonitored. Adopting starts no search or download; turn monitoring on for a series to acquire its missing volumes.")}
           </p>
 
           {scan.groups.map((group) => {
             const target = targets[group.key] ?? "";
             const candidateIds = new Set(group.candidates.map((item) => item.id));
+            const search = catalogue[group.key];
             return (
               <section key={group.key} className={`import-group ${selected.has(group.key) ? "" : "disabled"}`}>
                 <header className="import-group-heading">
@@ -346,11 +476,12 @@ export default function ReadOnlyLibraries({ library }: { library: Manga[] }) {
                   <select
                     className="input"
                     value={target}
-                    onChange={(event) => setTargets((current) => ({ ...current, [group.key]: event.target.value }))}
+                    onChange={(event) => chooseTarget(group, event.target.value)}
                     disabled={busy || group.mapping === "registered"}
                   >
                     <option value="">{t("Select a series…")}</option>
                     <option value={NEW_SERIES}>{t("Create new local series")}</option>
+                    <option value={CATALOGUE}>{t("Add a work from the catalogue…")}</option>
                     {group.candidates.map((item) => (
                       <option key={item.id} value={item.id}>
                         {item.title} · {item.language.toUpperCase()}
@@ -365,11 +496,48 @@ export default function ReadOnlyLibraries({ library }: { library: Manga[] }) {
                       ))}
                   </select>
                 </label>
+                {target === CATALOGUE && search ? (
+                  <div className="readonly-catalogue toolbar-group">
+                    <input
+                      className="input"
+                      value={search.query}
+                      aria-label={t("Search the catalogue")}
+                      onChange={(event) => updateCatalogue(group.key, { query: event.target.value })}
+                      disabled={busy}
+                    />
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => void searchCatalogue(group.key)}
+                      disabled={busy || search.query.trim().length < 2}
+                    >
+                      <Icon name="search" /> {t("Search")}
+                    </button>
+                    {search.results === null ? null : search.results.length === 0 ? (
+                      <span className="muted small">{t("No catalogue work found.")}</span>
+                    ) : (
+                      <select
+                        className="input"
+                        value={search.id}
+                        aria-label={t("Catalogue work")}
+                        onChange={(event) => updateCatalogue(group.key, { id: event.target.value })}
+                        disabled={busy}
+                      >
+                        {search.results.map((work) => (
+                          <option key={work.id} value={work.id}>
+                            {work.title}
+                            {work.year ? ` (${work.year})` : ""}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                ) : null}
                 <ul className="readonly-books small">
                   {group.books.map((book) => (
                     <li key={book.path}>
-                      <span className={`pill ${STATUS_PILLS[book.status]}`}>{statusLabel(book.status)}</span>{" "}
-                      {t("Volume {volume}", { volume: book.volume })} <span className="muted">{book.path}</span>
+                      <span className={`pill ${STATUS_PILLS[book.status]}`}>{statusLabel(book.status)}</span> {bookLabel(book)}{" "}
+                      <span className="muted">{book.path}</span>
                     </li>
                   ))}
                   {group.unresolved.map((item) => (
@@ -388,7 +556,7 @@ export default function ReadOnlyLibraries({ library }: { library: Manga[] }) {
               <ul>
                 {scan.missing.map((item) => (
                   <li key={item.path}>
-                    {item.title} · {t("Volume {volume}", { volume: item.volume })} · <span className="muted">{item.path}</span>
+                    {item.title} · {bookLabel(item)} · <span className="muted">{item.path}</span>
                   </li>
                 ))}
               </ul>

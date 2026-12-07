@@ -274,14 +274,32 @@ class AdoptNewSeries(BaseModel):
     language: str = Field(min_length=2, max_length=16)
 
 
+class AdoptCatalogueSeries(BaseModel):
+    """A catalogue work not yet in the library, added as the target series."""
+
+    id: str = Field(min_length=1, max_length=200)
+    language: str = Field(min_length=2, max_length=16)
+
+
 class AdoptGroupRequest(BaseModel):
     key: str = Field(min_length=1, max_length=1000)
     target_manga_id: str | None = Field(default=None, min_length=1, max_length=500)
     new_series: AdoptNewSeries | None = None
+    catalogue: AdoptCatalogueSeries | None = None
 
 
 class AdoptRequest(BaseModel):
     groups: list[AdoptGroupRequest] = Field(min_length=1, max_length=5000)
+    # Opt-in: turn monitoring on for target series that are not monitored.
+    monitor: bool = False
+
+
+class ReadOnlyJobRequest(BaseModel):
+    kind: Literal["scan", "adopt"]
+    groups: list[AdoptGroupRequest] = Field(default_factory=list, max_length=5000)
+    monitor: bool = False
+    # A job that finishes within this time answers the request directly.
+    wait_seconds: float = Field(default=2.0, ge=0, le=10)
 
 
 class ManualImportPart(BaseModel):

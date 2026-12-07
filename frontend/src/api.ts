@@ -34,6 +34,7 @@ import type {
   AdoptGroupRequest,
   AdoptResult,
   AdoptedVolume,
+  ReadOnlyJob,
   ReadOnlyLibraryRoot,
   ReadOnlyScan,
   ImportState,
@@ -910,11 +911,25 @@ export const api = {
     ),
   readOnlyLibraryScan: (rootId: string) =>
     request<ReadOnlyScan>(`/api/readonly-libraries/${encodeURIComponent(rootId)}/scan`),
-  readOnlyLibraryAdopt: (rootId: string, groups: AdoptGroupRequest[]) =>
+  readOnlyLibraryAdopt: (rootId: string, groups: AdoptGroupRequest[], monitor = false) =>
     request<AdoptResult>(`/api/readonly-libraries/${encodeURIComponent(rootId)}/adopt`, {
       method: "POST",
-      body: JSON.stringify({ groups }),
+      body: JSON.stringify({ groups, monitor }),
     }),
+  readOnlyLibraryScanJob: (rootId: string) =>
+    request<ReadOnlyJob<ReadOnlyScan>>(`/api/readonly-libraries/${encodeURIComponent(rootId)}/jobs`, {
+      method: "POST",
+      body: JSON.stringify({ kind: "scan" }),
+    }),
+  readOnlyLibraryAdoptJob: (rootId: string, groups: AdoptGroupRequest[], monitor = false) =>
+    request<ReadOnlyJob<AdoptResult>>(`/api/readonly-libraries/${encodeURIComponent(rootId)}/jobs`, {
+      method: "POST",
+      body: JSON.stringify({ kind: "adopt", groups, monitor }),
+    }),
+  readOnlyLibraryJob: <Result>(jobId: string) =>
+    request<ReadOnlyJob<Result>>(`/api/readonly-libraries/jobs/${encodeURIComponent(jobId)}`),
+  readOnlyLibraryJobCancel: <Result>(jobId: string) =>
+    request<ReadOnlyJob<Result>>(`/api/readonly-libraries/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" }),
   readOnlyLibraryVolumes: (rootId: string) =>
     request<{ volumes: AdoptedVolume[] }>(`/api/readonly-libraries/${encodeURIComponent(rootId)}/volumes`),
   backupNow: () =>

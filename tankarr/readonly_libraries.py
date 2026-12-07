@@ -20,6 +20,11 @@ Safety comes from the data model, not from care in every caller:
 A root that is not mounted leaves every record in place; its books are shown
 as unavailable and still count as owned, so a missing mount never turns into a
 backlog of downloads.
+
+Numbered volumes and loose chapter files are both adopted. The built-in reader
+streams ZIP/CBZ books and folders of pages straight from the root, read-only.
+A scan or an adoption of a large root can run as a background job that reports
+progress and can be cancelled; a cancelled adoption keeps what it recorded.
 """
 
 from __future__ import annotations
@@ -30,6 +35,8 @@ import os
 import re
 import secrets
 import stat
+import threading
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -58,8 +65,56 @@ SIDECAR_SUFFIXES = frozenset(
 )
 
 
+# Book formats the built-in reader streams from a read-only library.
+READER_FORMATS = frozenset({"zip", "folder"})
+
+# Finished background jobs kept for their result.
+JOB_HISTORY = 20
+
+
 class ReadOnlyLibraryError(ValueError):
     """A request about a read-only library that cannot be carried out."""
+
+
+class ReadOnlyLibraryBusy(ReadOnlyLibraryError):
+    """Another scan or adoption of the same root is still running."""
+
+
+class ReadOnlyJobCancelled(Exception):
+    """The operator cancelled a background scan or adoption."""
+
+
+class AdoptedBookUnavailable(Exception):
+    """An adopted book cannot be opened now; carries the HTTP status to report."""
+
+    def __init__(self, status_code: int, detail: str):
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
+
+
+class JobProgress:
+    """Progress and cancellation shared between a job and its worker thread."""
+
+    def __init__(self) -> None:
+        self.cancel_event = threading.Event()
+        self.phase = "scanning"
+        self.done = 0
+        self.total: int | None = None
+
+    @property
+    def cancelled(self) -> bool:
+        return self.cancel_event.is_set()
+
+    def check(self) -> None:
+        if self.cancel_event.is_set():
+            raise ReadOnlyJobCancelled()
+
+    def start(self, phase: str, total: int | None) -> None:
+        self.phase, self.done, self.total = phase, 0, total
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"phase": self.phase, "done": self.done, "total": self.total}
 
 
 def adopted_chapter_id(root_id: str, relative_path: str) -> str:
@@ -80,6 +135,13 @@ class ReadOnlyLibraries:
         self.settings = settings
         self.database = database
         self.service = service
+        # Set by the application: adds a catalogue work as a series, unmonitored.
+        self.catalogue_series: (
+            Callable[[str, str], Awaitable[dict[str, Any]]] | None
+        ) = None
+        self._jobs: dict[str, dict[str, Any]] = {}
+        self._job_progress: dict[str, JobProgress] = {}
+        self._job_tasks: dict[str, asyncio.Task] = {}
 
     # ------------------------------- roots ---------------------------------
 
@@ -211,6 +273,7 @@ class ReadOnlyLibraries:
         root: Path,
         items: list[dict[str, Any]],
         unsupported: list[dict[str, str]],
+        progress: JobProgress | None = None,
     ) -> None:
         try:
             children = sorted(directory.iterdir(), key=lambda p: natural_key(p.name))
@@ -223,6 +286,9 @@ class ReadOnlyLibraries:
             )
             return
         for child in children:
+            if progress is not None:
+                progress.check()
+                progress.done += 1
             if child.name.startswith("."):
                 continue
             relative = child.relative_to(root).as_posix()
@@ -249,7 +315,7 @@ class ReadOnlyLibraries:
                     item["format"] = "folder"
                     items.append(item)
                 else:
-                    self._walk(child, root, items, unsupported)
+                    self._walk(child, root, items, unsupported, progress)
                 continue
             if not child.is_file():
                 unsupported.append({"path": relative, "reason": "Not a regular file"})
@@ -302,7 +368,8 @@ class ReadOnlyLibraries:
         with self.database.connect() as connection:
             rows = connection.execute(
                 """
-                SELECT a.*, c.manga_id, c.volume, c.language
+                SELECT a.*, c.manga_id, c.volume, c.chapter, c.release_unit,
+                       c.language
                 FROM adopted_file a
                 JOIN chapter_release c ON c.id = a.chapter_id
                 WHERE a.root_id=?
@@ -336,10 +403,10 @@ class ReadOnlyLibraries:
             )
         return series
 
-    def _owned_volumes(
+    def _owned_units(
         self, manga_id: str, *, exclude_ids: set[str] = frozenset()
-    ) -> dict[str, str]:
-        """Volumes a series already owns in its language, with the owning release."""
+    ) -> dict[tuple[str, str], str]:
+        """Volumes and chapters a series owns in its language, with the owner."""
 
         with self.database.connect() as connection:
             rows = connection.execute(
@@ -352,7 +419,7 @@ class ReadOnlyLibraries:
                 """,
                 (manga_id,),
             ).fetchall()
-        owned: dict[str, str] = {}
+        owned: dict[tuple[str, str], str] = {}
         for row in rows:
             if str(row["id"]) in exclude_ids:
                 continue
@@ -362,8 +429,10 @@ class ReadOnlyLibraries:
                 else canonical_number(row["canonical_chapter"] or row["chapter"])
             )
             volume = canonical_number(row["volume"])
-            if volume is not None and chapter is None:
-                owned.setdefault(volume, str(row["id"]))
+            if chapter is not None:
+                owned.setdefault(("chapter", chapter), str(row["id"]))
+            elif volume is not None:
+                owned.setdefault(("volume", volume), str(row["id"]))
         return owned
 
     @staticmethod
@@ -377,10 +446,14 @@ class ReadOnlyLibraries:
             )
         )
 
-    def _scan_groups(self, root: Path) -> tuple[list[dict[str, Any]], list[dict]]:
+    def _scan_groups(
+        self, root: Path, progress: JobProgress | None = None
+    ) -> tuple[list[dict[str, Any]], list[dict]]:
         items: list[dict[str, Any]] = []
         unsupported: list[dict[str, str]] = []
-        self._walk(root, root, items, unsupported)
+        if progress is not None:
+            progress.start("scanning", None)
+        self._walk(root, root, items, unsupported, progress)
         formats = {item["path"]: item.pop("format") for item in items}
         groups = LibraryImporter._group_items(items, root=root)
         for group in groups:
@@ -405,49 +478,50 @@ class ReadOnlyLibraries:
         adopted: dict[str, dict[str, Any]],
         target_id: str | None,
     ) -> dict[str, Any]:
-        """Sort one group's files into books, duplicates and unresolved files."""
+        """Sort one group's files into books, duplicates and unresolved files.
+
+        A book is a numbered volume or a loose chapter file. Each is keyed by
+        its unit and number, so a chapter never stands in for a volume.
+        """
 
         books: list[dict[str, Any]] = []
         unresolved: list[dict[str, str]] = []
         for item in group["items"]:
-            if item.get("chapter"):
-                unresolved.append(
-                    {
-                        "path": item["path"],
-                        "reason": "Loose chapters are not adopted; only numbered volumes are",
-                    }
-                )
-                continue
+            chapter = canonical_number(item.get("chapter"))
             volume = canonical_number(item.get("volume"))
-            if volume is None:
+            if chapter is not None:
+                books.append(
+                    {**item, "unit": "chapter", "chapter": chapter, "volume": volume}
+                )
+            elif volume is not None:
+                books.append({**item, "unit": "volume", "volume": volume})
+            else:
                 unresolved.append(
                     {
                         "path": item["path"],
-                        "reason": "No volume number could be read from the name",
+                        "reason": "No volume or chapter number could be read from the name",
                     }
                 )
-                continue
-            books.append({**item, "volume": volume})
-        by_volume: dict[str, list[dict[str, Any]]] = {}
+        by_unit: dict[tuple[str, str], list[dict[str, Any]]] = {}
         for book in books:
-            by_volume.setdefault(book["volume"], []).append(book)
+            by_unit.setdefault(_unit_key(book), []).append(book)
         own_ids = {
             adopted[book["path"]]["chapter_id"]
             for book in books
             if book["path"] in adopted
         }
-        owned = self._owned_volumes(target_id, exclude_ids=own_ids) if target_id else {}
+        owned = self._owned_units(target_id, exclude_ids=own_ids) if target_id else {}
         duplicates: list[dict[str, Any]] = []
-        for volume, members in by_volume.items():
+        for (unit, number), members in by_unit.items():
             if len(members) > 1:
                 duplicates.append(
                     {
-                        "volume": volume,
+                        unit: number,
                         "paths": [member["path"] for member in members],
-                        "reason": "Several files claim this volume; none is adopted until one remains",
+                        "reason": f"Several files claim this {unit}; none is adopted until one remains",
                     }
                 )
-        duplicate_volumes = {entry["volume"] for entry in duplicates}
+        duplicate_units = {key for key, members in by_unit.items() if len(members) > 1}
         for book in books:
             record = adopted.get(book["path"])
             if record is not None:
@@ -463,29 +537,38 @@ class ReadOnlyLibraries:
                 else:
                     book["status"] = "registered"
                 book["manga_id"] = str(record["manga_id"])
-            elif book["volume"] in duplicate_volumes:
+            elif _unit_key(book) in duplicate_units:
                 book["status"] = "duplicate"
-            elif book["volume"] in owned:
+            elif _unit_key(book) in owned:
                 book["status"] = "owned"
-                book["reason"] = "The series already owns this volume"
+                book["reason"] = f"The series already owns this {book['unit']}"
             else:
                 book["status"] = "new"
         books.sort(
-            key=lambda book: (_number_key(book["volume"]), natural_key(book["path"]))
+            key=lambda book: (
+                0 if book["unit"] == "volume" else 1,
+                _number_key(_unit_key(book)[1]),
+                natural_key(book["path"]),
+            )
         )
         return {"books": books, "duplicates": duplicates, "unresolved": unresolved}
 
-    def scan(self, root_id: str) -> dict[str, Any]:
+    def scan(self, root_id: str, progress: JobProgress | None = None) -> dict[str, Any]:
         """Preview what adopting this root would register. Nothing is written."""
 
         record, root = self._resolved_root(root_id)
-        groups, unsupported = self._scan_groups(root)
+        groups, unsupported = self._scan_groups(root, progress)
         adopted = self._adopted_rows(root_id)
         series = self._series_index()
         titles = {item["id"]: item["title"] for item in series}
         seen: set[str] = set()
         preview_groups = []
+        if progress is not None:
+            progress.start("classifying", len(groups))
         for group in groups:
+            if progress is not None:
+                progress.check()
+                progress.done += 1
             seen.update(item["path"] for item in group["items"])
             registered = sorted(
                 {
@@ -529,6 +612,9 @@ class ReadOnlyLibraries:
                 "manga_id": str(item["manga_id"]),
                 "title": titles.get(str(item["manga_id"]), ""),
                 "volume": item["volume"],
+                "chapter": item["chapter"]
+                if str(item["release_unit"] or "") == "chapter"
+                else None,
             }
             for path, item in sorted(adopted.items())
             if path not in seen
@@ -543,7 +629,8 @@ class ReadOnlyLibraries:
             "missing": missing,
             "summary": {
                 "series": len(preview_groups),
-                "volumes": len(books),
+                "volumes": sum(1 for book in books if book["unit"] == "volume"),
+                "chapters": sum(1 for book in books if book["unit"] == "chapter"),
                 "new": sum(1 for book in books if book["status"] == "new"),
                 "registered": sum(
                     1 for book in books if book["status"] == "registered"
@@ -563,21 +650,31 @@ class ReadOnlyLibraries:
     # ------------------------------ adoption --------------------------------
 
     async def adopt(
-        self, root_id: str, requests: list[dict[str, Any]]
+        self,
+        root_id: str,
+        requests: list[dict[str, Any]],
+        *,
+        monitor: bool = False,
+        progress: JobProgress | None = None,
     ) -> dict[str, Any]:
         """Register the chosen groups. Reads the root; never writes to it.
 
-        Each group names its series explicitly: an existing one, or a new
-        local series. Duplicates and unresolved files are reported, never
-        chosen for the operator. A new series is created unmonitored, and
-        adoption starts no search, grab or download.
+        Each group names its series explicitly: an existing one, a new local
+        series, or a catalogue work added as a new series. Duplicates and
+        unresolved files are reported, never chosen for the operator. New
+        series are created unmonitored and adoption starts no search, grab or
+        download. ``monitor`` opts in: a target series that is not monitored
+        is switched to monitor all its books, so the next monitor pass looks
+        for the ones missing from both libraries.
         """
 
         self.service.assert_mutations_allowed(db_only=True)
         if not requests:
             raise ReadOnlyLibraryError("Choose at least one series to adopt")
         record, root = self._resolved_root(root_id)
-        groups, _unsupported = await asyncio.to_thread(self._scan_groups, root)
+        groups, _unsupported = await asyncio.to_thread(
+            self._scan_groups, root, progress
+        )
         by_key = {group["key"]: group for group in groups}
         result: dict[str, Any] = {
             "registered": 0,
@@ -588,8 +685,16 @@ class ReadOnlyLibraries:
             "unresolved": [],
             "conflicts": [],
             "errors": [],
+            "cancelled": False,
         }
+        if progress is not None:
+            progress.start("adopting", len(requests))
         for request in requests:
+            if progress is not None:
+                if progress.cancelled:
+                    result["cancelled"] = True
+                    break
+                progress.done += 1
             key = str(request.get("key") or "")
             group = by_key.get(key)
             if group is None:
@@ -602,25 +707,36 @@ class ReadOnlyLibraries:
                 continue
             try:
                 manga = await self._target_series(group, request)
-            except (KeyError, LocalImportConflict, ReadOnlyLibraryError) as exc:
+            except (KeyError, LocalImportConflict, ValueError) as exc:
                 message = "Series not found" if isinstance(exc, KeyError) else str(exc)
                 result["errors"].append({"group": group["title"], "error": message})
                 continue
             async with self.service._mutation_lock:
                 outcome = await asyncio.to_thread(
-                    self._register_group, record["id"], root, group, manga
+                    self._register_group, record["id"], root, group, manga, progress
                 )
             for name in ("registered", "updated", "unchanged"):
                 result[name] += outcome[name]
             for name in ("duplicates", "unresolved", "conflicts"):
                 result[name].extend(outcome[name])
+            manga_id = str(manga["id"])
+            mode = str(self.database.get_manga(manga_id).get("monitor_mode") or "none")
+            if monitor and mode == "none":
+                await asyncio.to_thread(
+                    self.database.configure_monitor_mode, manga_id, "all"
+                )
+                mode = "all"
             result["series"].append(
                 {
-                    "manga_id": str(manga["id"]),
+                    "manga_id": manga_id,
                     "title": str(manga["title"]),
                     "registered": outcome["registered"],
+                    "monitored": mode != "none",
                 }
             )
+            if outcome["cancelled"]:
+                result["cancelled"] = True
+                break
         return result
 
     async def _target_series(
@@ -628,13 +744,26 @@ class ReadOnlyLibraries:
     ) -> dict[str, Any]:
         target_id = str(request.get("target_manga_id") or "").strip()
         new_series = request.get("new_series")
-        if bool(target_id) == bool(new_series):
+        catalogue = request.get("catalogue")
+        if sum(1 for choice in (target_id, new_series, catalogue) if choice) != 1:
             raise ReadOnlyLibraryError(
-                "Choose an existing series or create a new local series for "
-                f"{group['title']}"
+                "Choose an existing series, a catalogue work or a new local "
+                f"series for {group['title']}"
             )
         if target_id:
             return self.database.get_manga(target_id)
+        if catalogue:
+            catalogue_id = str(catalogue.get("id") or "").strip()
+            language = str(catalogue.get("language") or "").strip()
+            if not catalogue_id:
+                raise ReadOnlyLibraryError("Choose a catalogue work")
+            if not language:
+                raise ReadOnlyLibraryError("Choose the language of the new series")
+            if self.catalogue_series is None:
+                raise ReadOnlyLibraryError("The catalogue is not available")
+            # Created unmonitored, like a new local series; the monitor
+            # switch of the adoption decides afterwards.
+            return await self.catalogue_series(catalogue_id, language)
         title = " ".join(str(new_series.get("title") or group["title"]).split())
         language = str(new_series.get("language") or "").strip()
         if not title:
@@ -672,6 +801,7 @@ class ReadOnlyLibraries:
         root: Path,
         group: dict[str, Any],
         manga: dict[str, Any],
+        progress: JobProgress | None = None,
     ) -> dict[str, Any]:
         manga_id = str(manga["id"])
         language = str(manga.get("preferred_language") or "en")
@@ -687,16 +817,23 @@ class ReadOnlyLibraries:
             ],
             "unresolved": classified["unresolved"],
             "conflicts": [],
+            "cancelled": False,
         }
         now = utc_now()
         for book in classified["books"]:
+            if progress is not None and progress.cancelled:
+                # Every book is its own transaction: what is recorded stays
+                # recorded, and adopting again picks up the rest.
+                outcome["cancelled"] = True
+                break
             status = book["status"]
+            unit, number = _unit_key(book)
             if status == "duplicate":
                 continue
             if status == "owned":
                 outcome["duplicates"].append(
                     {
-                        "volume": book["volume"],
+                        unit: number,
                         "paths": [book["path"]],
                         "series": manga["title"],
                         "reason": book["reason"],
@@ -741,6 +878,7 @@ class ReadOnlyLibraries:
                     )
                     outcome["updated"] += 1
                     continue
+                chapter = number if unit == "chapter" else None
                 connection.execute(
                     """
                     INSERT INTO chapter_release (
@@ -752,17 +890,21 @@ class ReadOnlyLibraries:
                         pages, version, downloaded, library_path,
                         library_sha256, local_import_sha256, first_seen_at,
                         updated_at
-                    ) VALUES (?, ?, ?, NULL, NULL, NULL, 'mapped', 'adopted',
-                              1.0, '{}', 1, ?, ?, ?, 'volume', '[]', NULL, '',
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'mapped', 'adopted',
+                              1.0, '{}', 1, ?, ?, ?, ?, '[]', NULL, '',
                               ?, 1, 1, NULL, NULL, NULL, ?, ?)
                     """,
                     (
                         chapter_id,
                         manga_id,
-                        book["volume"],
-                        f"Volume {book['volume']}",
+                        book.get("volume"),
+                        chapter,
+                        chapter,
+                        chapter,
+                        f"{unit.capitalize()} {number}",
                         language,
                         ADOPTED_PROVIDER,
+                        unit,
                         book.get("images"),
                         now,
                         now,
@@ -824,8 +966,8 @@ class ReadOnlyLibraries:
         with self.database.connect() as connection:
             rows = connection.execute(
                 f"""
-                SELECT a.*, c.manga_id, c.volume, c.language, c.pages,
-                       r.path AS root_path, r.label AS root_label,
+                SELECT a.*, c.manga_id, c.volume, c.chapter, c.release_unit,
+                       c.language, c.pages, r.path AS root_path, r.label AS root_label,
                        COALESCE(NULLIF(trim(m.title_override), ''),
                                 NULLIF(trim(m.metadata_title), ''),
                                 m.title) AS series_title
@@ -860,22 +1002,149 @@ class ReadOnlyLibraries:
                         state = "changed"
                     else:
                         state = "available"
+            unit = "chapter" if record.pop("release_unit") == "chapter" else "volume"
             record.update(
                 {
+                    "unit": unit,
                     "path": str(path),
                     "state": state,
                     "available": state in {"available", "changed"},
+                    "readable": str(record["format"]) in READER_FORMATS,
                 }
             )
             result.append(record)
         result.sort(
             key=lambda item: (
                 str(item["series_title"]).casefold(),
-                _number_key(item["volume"]),
+                0 if item["unit"] == "volume" else 1,
+                _number_key(
+                    item["chapter"] if item["unit"] == "chapter" else item["volume"]
+                ),
                 str(item["relative_path"]),
             )
         )
         return result
+
+    # --------------------------- background jobs ----------------------------
+
+    async def start_job(
+        self,
+        root_id: str,
+        kind: str,
+        *,
+        groups: list[dict[str, Any]] | None = None,
+        monitor: bool = False,
+    ) -> dict[str, Any]:
+        """Run a scan or an adoption outside the request, with progress.
+
+        A root has at most one job at a time. Errors that make the job
+        pointless (unknown or unmounted root, empty choice) are raised here,
+        before anything starts.
+        """
+
+        if kind not in {"scan", "adopt"}:
+            raise ReadOnlyLibraryError(f"Unknown job: {kind}")
+        self._resolved_root(root_id)
+        if kind == "adopt":
+            self.service.assert_mutations_allowed(db_only=True)
+            if not groups:
+                raise ReadOnlyLibraryError("Choose at least one series to adopt")
+        for job in self._jobs.values():
+            if job["root_id"] == root_id and job["state"] == "running":
+                raise ReadOnlyLibraryBusy(
+                    "A scan or adoption of this library is already running"
+                )
+        progress = JobProgress()
+        job_id = secrets.token_hex(8)
+        self._jobs[job_id] = {
+            "id": job_id,
+            "kind": kind,
+            "root_id": root_id,
+            "state": "running",
+            "result": None,
+            "error": None,
+            "started_at": utc_now(),
+            "finished_at": None,
+        }
+        self._job_progress[job_id] = progress
+        self._job_tasks[job_id] = asyncio.create_task(
+            self._run_job(job_id, kind, root_id, progress, groups or [], monitor),
+            name=f"tankarr-readonly-{kind}-{job_id}",
+        )
+        self._forget_finished_jobs()
+        return self.job(job_id)
+
+    async def _run_job(
+        self,
+        job_id: str,
+        kind: str,
+        root_id: str,
+        progress: JobProgress,
+        groups: list[dict[str, Any]],
+        monitor: bool,
+    ) -> None:
+        job = self._jobs[job_id]
+        try:
+            if kind == "scan":
+                result = await asyncio.to_thread(self.scan, root_id, progress)
+            else:
+                result = await self.adopt(
+                    root_id, groups, monitor=monitor, progress=progress
+                )
+        except ReadOnlyJobCancelled:
+            job["state"] = "cancelled"
+        except KeyError:
+            job.update(state="failed", error="Read-only library not found")
+        except Exception as exc:  # noqa: BLE001 - reported on the job
+            job.update(state="failed", error=str(exc) or type(exc).__name__)
+        else:
+            job["result"] = result
+            job["state"] = "cancelled" if result.get("cancelled") else "completed"
+        finally:
+            job["finished_at"] = utc_now()
+            self._job_tasks.pop(job_id, None)
+
+    def _forget_finished_jobs(self) -> None:
+        finished = [
+            job_id for job_id, job in self._jobs.items() if job["state"] != "running"
+        ]
+        for job_id in finished[: max(0, len(finished) - JOB_HISTORY)]:
+            self._jobs.pop(job_id, None)
+            self._job_progress.pop(job_id, None)
+
+    def job(self, job_id: str) -> dict[str, Any]:
+        job = self._jobs.get(job_id)
+        if job is None:
+            raise KeyError(job_id)
+        return {**job, "progress": self._job_progress[job_id].as_dict()}
+
+    def cancel_job(self, job_id: str) -> dict[str, Any]:
+        """Ask a job to stop at the next file or book. Nothing is rolled back."""
+
+        if job_id not in self._jobs:
+            raise KeyError(job_id)
+        self._job_progress[job_id].cancel_event.set()
+        return self.job(job_id)
+
+    async def wait_job(self, job_id: str, timeout: float) -> dict[str, Any]:
+        """The job, once finished or after ``timeout`` seconds, whichever is first."""
+
+        task = self._job_tasks.get(job_id)
+        if task is not None and timeout > 0:
+            await asyncio.wait({task}, timeout=timeout)
+        return self.job(job_id)
+
+    async def stop(self) -> None:
+        for progress in self._job_progress.values():
+            progress.cancel_event.set()
+        tasks = list(self._job_tasks.values())
+        if tasks:
+            await asyncio.wait(tasks, timeout=5)
+
+
+def _unit_key(book: dict[str, Any]) -> tuple[str, str]:
+    unit = str(book.get("unit") or "volume")
+    return unit, str(book["chapter"] if unit == "chapter" else book["volume"])
 
 
 def _number_key(value: object) -> tuple[int, float, str]:
@@ -889,3 +1158,76 @@ def _entry_size(current: os.stat_result) -> int:
     """The size recorded for a book; a folder of pages records zero."""
 
     return 0 if stat.S_ISDIR(current.st_mode) else int(current.st_size)
+
+
+def adopted_book_location(database: Database, chapter_id: str) -> tuple[Path, str]:
+    """Where an adopted book can be read now, or why it cannot.
+
+    The book is opened read-only from its original path, confined to its root
+    with no symbolic link on the way. A root that is not mounted, a missing
+    file and a format the reader does not stream are reported as such.
+    """
+
+    with database.connect() as connection:
+        row = connection.execute(
+            """
+            SELECT a.relative_path, a.format, r.path AS root_path, r.label
+            FROM adopted_file a
+            JOIN readonly_library_root r ON r.id = a.root_id
+            WHERE a.chapter_id=?
+            """,
+            (chapter_id,),
+        ).fetchone()
+    if row is None:
+        raise AdoptedBookUnavailable(404, "This book is not in a read-only library")
+    file_format = str(row["format"])
+    root = Path(str(row["root_path"]))
+    if not ReadOnlyLibraries._root_available(root):
+        raise AdoptedBookUnavailable(
+            503,
+            f"The read-only library {row['label']} is not available; "
+            "mount it again to read this book",
+        )
+    if file_format not in READER_FORMATS:
+        raise AdoptedBookUnavailable(
+            415,
+            "The built-in reader opens CBZ/ZIP books and folders of pages; "
+            f"this book is a {file_format.upper()} file",
+        )
+    try:
+        path = ReadOnlyLibraries._confined(root, str(row["relative_path"]))
+    except ReadOnlyLibraryError as exc:
+        raise AdoptedBookUnavailable(403, str(exc)) from exc
+    try:
+        info = path.lstat()
+    except OSError:
+        info = None
+    expected = stat.S_ISDIR if file_format == "folder" else stat.S_ISREG
+    if info is None or not expected(info.st_mode):
+        raise AdoptedBookUnavailable(
+            404, "The adopted file is missing from its read-only library"
+        )
+    return path, file_format
+
+
+def readable_adopted_releases(
+    database: Database, manga_ids: list[str]
+) -> list[dict[str, Any]]:
+    """Adopted books of these series in a format the built-in reader streams."""
+
+    selected = list(dict.fromkeys(str(item) for item in manga_ids))
+    if not selected:
+        return []
+    placeholders = ",".join("?" for _ in selected)
+    formats = ",".join("?" for _ in READER_FORMATS)
+    with database.connect() as connection:
+        rows = connection.execute(
+            f"""
+            SELECT c.* FROM chapter_release c
+            JOIN adopted_file a ON a.chapter_id = c.id
+            WHERE c.provider=? AND c.downloaded=1
+              AND c.manga_id IN ({placeholders}) AND a.format IN ({formats})
+            """,
+            (ADOPTED_PROVIDER, *selected, *sorted(READER_FORMATS)),
+        ).fetchall()
+    return [database._decode_chapter(row) for row in rows]

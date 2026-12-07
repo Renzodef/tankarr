@@ -1,10 +1,15 @@
-"""Small CBZ reader backed by Tankarr's existing library and database."""
+"""Small CBZ reader backed by Tankarr's existing library and database.
+
+Books adopted from a read-only library are streamed from their original path:
+CBZ/ZIP archives and folders of pages, opened for reading only.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import mimetypes
 import re
+import stat as stat_module
 import zipfile
 from functools import lru_cache
 from pathlib import Path
@@ -16,7 +21,7 @@ from PIL import Image
 from starlette.concurrency import run_in_threadpool
 
 from tankarr.config import Settings
-from tankarr.database import Database
+from tankarr.database import ADOPTED_PROVIDER, Database
 from tankarr.reading_direction import infer_reading_direction
 from tankarr.series_form import _is_webtoon
 
@@ -91,7 +96,22 @@ def _cached_page_names(path: str, mtime_ns: int, size: int) -> tuple[str, ...]:
     return tuple(sorted(pages, key=_natural_key))
 
 
-def _book_path(settings: Settings, release: dict[str, Any]) -> Path:
+def _book_path(
+    settings: Settings, release: dict[str, Any], database: Database | None = None
+) -> Path:
+    if release.get("provider") == ADOPTED_PROVIDER and database is not None:
+        from tankarr.readonly_libraries import (
+            AdoptedBookUnavailable,
+            adopted_book_location,
+        )
+
+        if not release.get("downloaded"):
+            raise HTTPException(status_code=404, detail="This book is not owned")
+        try:
+            path, _format = adopted_book_location(database, str(release["id"]))
+        except AdoptedBookUnavailable as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        return path
     raw = release.get("library_path")
     if not release.get("downloaded") or not raw:
         raise HTTPException(status_code=404, detail="This book is not in the library")
@@ -111,8 +131,35 @@ def _book_path(settings: Settings, release: dict[str, Any]) -> Path:
     return path
 
 
+@lru_cache(maxsize=256)
+def _cached_folder_page_names(path: str, mtime_ns: int) -> tuple[str, ...]:
+    del mtime_ns
+    pages = [
+        entry.name
+        for entry in Path(path).iterdir()
+        if not entry.name.startswith(".")
+        and entry.suffix.casefold() in IMAGE_SUFFIXES
+        and not entry.is_symlink()
+        and entry.is_file()
+    ]
+    return tuple(sorted(pages, key=_natural_key))
+
+
 def _page_names(path: Path) -> tuple[str, ...]:
     stat = path.stat()
+    if path.is_dir():
+        # A folder of pages adopted in place: listed, never changed.
+        try:
+            pages = _cached_folder_page_names(str(path), stat.st_mtime_ns)
+        except OSError as exc:
+            raise HTTPException(
+                status_code=422, detail="The folder of pages cannot be read"
+            ) from exc
+        if not pages:
+            raise HTTPException(
+                status_code=422, detail="The folder has no readable pages"
+            )
+        return pages
     try:
         pages = _cached_page_names(str(path), stat.st_mtime_ns, stat.st_size)
     except (OSError, zipfile.BadZipFile) as exc:
@@ -175,6 +222,16 @@ def _looks_like_vertical_strip(path: Path, pages: tuple[str, ...]) -> bool:
 
     samples = pages[: min(3, len(pages))]
     tall = 0
+    if path.is_dir():
+        try:
+            for name in samples:
+                with Image.open(path / name) as image:
+                    width, height = image.size
+                if width > 0 and height / width >= 2.2:
+                    tall += 1
+        except (OSError, ValueError):
+            return False
+        return bool(samples) and tall * 2 >= len(samples)
     try:
         with zipfile.ZipFile(path) as archive:
             for name in samples:
@@ -234,14 +291,23 @@ def _reader_direction(manga: dict[str, Any], display_mode: str) -> str:
     )
 
 
-def native_reader_link(database: Database, manga_id: str) -> dict[str, Any]:
-    manga = database.get_manga(manga_id, include_logical_counts=False)
+def _readable_releases(database: Database, manga_id: str) -> list[dict[str, Any]]:
+    """Managed books with a library file, then books adopted in a readable format."""
+
+    from tankarr.readonly_libraries import readable_adopted_releases
+
     releases = [
         item
         for item in database.list_downloaded_chapters([manga_id])
         if item.get("library_path")
     ]
-    releases = _ordered_releases(releases)
+    releases.extend(readable_adopted_releases(database, [manga_id]))
+    return _ordered_releases(releases)
+
+
+def native_reader_link(database: Database, manga_id: str) -> dict[str, Any]:
+    manga = database.get_manga(manga_id, include_logical_counts=False)
+    releases = _readable_releases(database, manga_id)
     books = [
         {
             "chapter_id": str(item["id"]),
@@ -304,7 +370,7 @@ def register_native_reader_routes(
             release = database.get_chapter(release_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Book not found") from exc
-        path = _book_path(settings, release)
+        path = _book_path(settings, release, database)
         return release, path, _page_names(path)
 
     def reader_book(release_id: str):
@@ -313,12 +379,7 @@ def register_native_reader_routes(
         manga = database.get_manga(manga_id, include_logical_counts=False)
         display_mode, display_mode_source = _reader_mode(settings, manga, path, pages)
         reading_direction = _reader_direction(manga, display_mode)
-        ordered = [
-            item
-            for item in database.list_downloaded_chapters([manga_id])
-            if item.get("library_path")
-        ]
-        ordered = _ordered_releases(ordered)
+        ordered = _readable_releases(database, manga_id)
         ids = [str(item["id"]) for item in ordered]
         position = ids.index(release_id)
         bookmark = database.reader_bookmark(manga_id)
@@ -348,11 +409,32 @@ def register_native_reader_routes(
             "next_release_id": ids[position + 1] if position + 1 < len(ids) else None,
         }
 
+    def open_folder_page(path: Path, name: str):
+        page = path / name
+        try:
+            info = page.lstat()
+        except OSError as exc:
+            raise HTTPException(status_code=404, detail="Page not found") from exc
+        if stat_module.S_ISLNK(info.st_mode) or not stat_module.S_ISREG(info.st_mode):
+            raise HTTPException(status_code=404, detail="Page not found")
+        if info.st_size > MAX_PAGE_BYTES:
+            raise HTTPException(status_code=413, detail="The page is too large")
+        try:
+            # Read-only: an adopted folder is never opened for writing.
+            handle = page.open("rb")
+        except OSError as exc:
+            raise HTTPException(status_code=404, detail="Page not found") from exc
+        etag = f'"{info.st_mtime_ns:x}-{info.st_ino:x}-{info.st_size:x}"'
+        media_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        return handle.read, handle.close, etag, media_type
+
     def open_reader_page(release_id: str, page_index: int):
         _release, path, pages = release_and_pages(release_id)
         if page_index < 0 or page_index >= len(pages):
             raise HTTPException(status_code=404, detail="Page not found")
         name = pages[page_index]
+        if path.is_dir():
+            return open_folder_page(path, name)
         archive = None
         opened = False
         try:
@@ -363,7 +445,8 @@ def register_native_reader_routes(
             etag = f'"{path.stat().st_mtime_ns:x}-{info.CRC:x}-{info.file_size:x}"'
             media_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
             opened = True
-            return archive, info, etag, media_type
+            selected = archive
+            return (lambda: selected.read(info)), archive.close, etag, media_type
         except (OSError, zipfile.BadZipFile) as exc:
             raise HTTPException(
                 status_code=422, detail="The CBZ archive is invalid"
@@ -402,7 +485,7 @@ def register_native_reader_routes(
             # Pin the archive's open file descriptor while paths are stable.
             # Decompression can then run concurrently without blocking imports.
             async with app.state.service._mutation_lock:
-                archive, info, etag, media_type = await run_in_threadpool(
+                read, close, etag, media_type = await run_in_threadpool(
                     open_reader_page, release_id, page_index
                 )
             headers = {"Cache-Control": "private, max-age=86400", "ETag": etag}
@@ -410,14 +493,14 @@ def register_native_reader_routes(
                 if request.headers.get("if-none-match") == etag:
                     return Response(status_code=304, headers=headers)
                 try:
-                    content = await run_in_threadpool(archive.read, info)
+                    content = await run_in_threadpool(read)
                 except (OSError, zipfile.BadZipFile) as exc:
                     raise HTTPException(
-                        status_code=422, detail="The CBZ archive is invalid"
+                        status_code=422, detail="The book cannot be read"
                     ) from exc
                 return Response(content, media_type=media_type, headers=headers)
             finally:
-                archive.close()
+                close()
 
     @app.put("/api/reader/series/{manga_id}/bookmark")
     async def save_bookmark(manga_id: str, payload: dict[str, object]):
