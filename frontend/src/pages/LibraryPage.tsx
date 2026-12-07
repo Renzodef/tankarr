@@ -21,6 +21,14 @@ import type { Manga } from "../types";
 import { workYears } from "../workYears";
 import { t, tn } from "../i18n";
 import { languageOptions, readLanguageFilter, saveLanguageFilter } from "../libraryLanguage";
+import {
+  categoryLabel,
+  categoryOptions,
+  readCategoryFilter,
+  saveCategoryFilter,
+  seriesCategory,
+  type SeriesCategory,
+} from "../seriesCategory";
 
 type SortKey = "title" | "author" | "year" | "added";
 type SortDirection = "asc" | "desc";
@@ -109,6 +117,7 @@ export default function LibraryPage() {
   const [statusFilters, setStatusFilters] = useState<LibraryFilterState>(readLibraryFilters);
   const [filter, setFilter] = useState("");
   const [languageFilter, setLanguageFilter] = useState(readLanguageFilter);
+  const [categoryFilter, setCategoryFilter] = useState<SeriesCategory | "">(readCategoryFilter);
   const deferredFilter = useDeferredValue(filter);
   const [busy, setBusy] = useState(false);
   const [page, setPage] = useState(1);
@@ -124,9 +133,11 @@ export default function LibraryPage() {
     publication: publicationStatus(manga).key,
     availability: libraryStatus(manga).key,
     language: manga.preferred_language || "",
+    category: seriesCategory(manga),
     text: normalizeSearch([manga.title, ...mangaAuthors(manga), ...(manga.metadata?.alternate_titles ?? [])].join(" ")),
   })), [library]);
   const languages = useMemo(() => languageOptions(indexedLibrary), [indexedLibrary]);
+  const categories = useMemo(() => categoryOptions(indexedLibrary), [indexedLibrary]);
   const availableStatusFilters = useMemo(() => {
     const publication = new Set<PublicationFilter>();
     const availability = new Set<AvailabilityFilter>();
@@ -165,6 +176,17 @@ export default function LibraryPage() {
   }, [library, languageFilter, languages]);
 
   useEffect(() => saveLanguageFilter(languageFilter), [languageFilter]);
+
+  useEffect(() => {
+    // A response saved before categories existed carries none; wait for a
+    // current one before dropping the remembered choice.
+    if (library === null || library.some((manga) => manga.category == null)) return;
+    if (categoryFilter && !categories.some(({ category }) => category === categoryFilter)) {
+      setCategoryFilter("");
+    }
+  }, [library, categoryFilter, categories]);
+
+  useEffect(() => saveCategoryFilter(categoryFilter), [categoryFilter]);
 
   useEffect(() => {
     try {
@@ -218,13 +240,14 @@ export default function LibraryPage() {
       (statusFilters.publication === "all" || item.publication === statusFilters.publication) &&
       (statusFilters.availability === "all" || item.availability === statusFilters.availability) &&
       (!languageFilter || item.language === languageFilter) &&
+      (!categoryFilter || item.category === categoryFilter) &&
       (!textFilter || item.text.includes(textFilter)),
     ).map((item) => item.manga);
-  }, [sortedLibrary, deferredFilter, statusFilters, languageFilter]);
+  }, [sortedLibrary, deferredFilter, statusFilters, languageFilter, categoryFilter]);
 
   useEffect(() => {
     setPage(1);
-  }, [deferredFilter, sort, sortDirection, statusFilters, languageFilter]);
+  }, [deferredFilter, sort, sortDirection, statusFilters, languageFilter, categoryFilter]);
 
   useEffect(() => {
     const lastPage = Math.max(1, Math.ceil(items.length / LIBRARY_PAGE_SIZE));
@@ -331,6 +354,19 @@ export default function LibraryPage() {
           ) : null}
           <select
             className="input"
+            value={categoryFilter}
+            aria-label={t("Filter library by category")}
+            onChange={(event) => setCategoryFilter(event.target.value as SeriesCategory | "")}
+          >
+            <option value="">{t("All categories")}</option>
+            {categories.map(({ category, count }) => (
+              <option key={category} value={category}>
+                {categoryLabel(category)} ({count})
+              </option>
+            ))}
+          </select>
+          <select
+            className="input"
             value={sort}
             onChange={(event) =>
               setLibrarySort((current) => ({
@@ -372,11 +408,11 @@ export default function LibraryPage() {
         <EmptyState
           icon="library"
           title={
-            filter || hasStatusFilter || languageFilter
+            filter || hasStatusFilter || languageFilter || categoryFilter
               ? t("No series match the filter")
               : t("Your library is empty")
           }
-          hint={filter || hasStatusFilter || languageFilter ? undefined : <EmptyLibraryHint />}
+          hint={filter || hasStatusFilter || languageFilter || categoryFilter ? undefined : <EmptyLibraryHint />}
         />
       ) : (
         <>
@@ -413,6 +449,7 @@ export default function LibraryPage() {
                 : `${tracked} ${chapters(counts.total_count)}`;
             const chapterLabel = [booksPart, chaptersPart].filter(Boolean).join(" · ");
             const years = workYears(manga);
+            const category = seriesCategory(manga);
             return (
               <a key={manga.id} className="poster-card" href={seriesPath(manga.id)} title={manga.title}>
                 <div className="poster-frame">
@@ -426,6 +463,9 @@ export default function LibraryPage() {
                     <span className="poster-ribbon" title={t("Monitored: {mode}", { mode: monitorLabel(manga.monitor_mode) })}>
                       <Icon name="bookmark" size={14} />
                     </span>
+                  ) : null}
+                  {manga.category ? (
+                    <span className="poster-category">{categoryLabel(category)}</span>
                   ) : null}
                   <span className="poster-lang">{languageName(manga.preferred_language)}</span>
                 </div>
