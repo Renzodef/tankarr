@@ -496,7 +496,9 @@ class TorrentManager:
                     f"{self.settings.qbittorrent_category!r} category in "
                     "qBittorrent first"
                 )
-            name = str(current.get("name") or normalized)
+            # The title comes from the client, never from the request: the
+            # hash in the URL is only an identifier.
+            name = str(current.get("name") or "").strip() or "Unnamed torrent"
             volume, chapter = release_number_hints(name)
             job = self.database.create_torrent_download(
                 manga_id,
