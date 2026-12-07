@@ -558,7 +558,6 @@ const SECTIONS: SectionDef[] = [
         "suwayomi_source_ids",
         "suwayomi_mode",
         "suwayomi_managed_heap_mb",
-        "suwayomi_extension_store",
       ],
     },
   },
