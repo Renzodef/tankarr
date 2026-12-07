@@ -5446,6 +5446,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "suwayomi_mode",
                 "suwayomi_managed_heap_mb",
                 "suwayomi_public_url",
+                # Not used by the probe, but Settings pages opened before an
+                # upgrade still send it with the rest of the Suwayomi form.
+                "suwayomi_extension_store",
             },
         }
         allowed = allowed_by_provider.get(provider_name)

@@ -460,6 +460,72 @@ def test_provider_settings_hot_reload_shared_registry_without_restart(tmp_path: 
         }
 
 
+@pytest.mark.parametrize("mode", ["external", "managed"])
+def test_suwayomi_connection_test_accepts_the_settings_form_in_both_modes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+):
+    # The Settings form keeps every Suwayomi field, including the extension
+    # repository that only Managed mode shows. Submitting it must never make
+    # the connection test reject the request (issue #172).
+    import tankarr.app as app_module
+
+    probed: list[Settings] = []
+
+    class FakeSuwayomi:
+        name = "suwayomi"
+        label = "Suwayomi"
+
+        async def healthcheck(self):
+            return {"language": "en"}
+
+        async def source_catalog(self, languages):
+            return []
+
+        async def aclose(self):
+            return None
+
+    def fake_build_providers(candidate: Settings):
+        probed.append(candidate)
+        return {"suwayomi": FakeSuwayomi()}
+
+    settings = Settings(
+        host="127.0.0.1",
+        data_dir=tmp_path / "data",
+        library_dir=tmp_path / "library",
+        monitor_enabled=False,
+        metadata_enabled=False,
+        suwayomi_enabled=False,
+        auth_required=False,
+    )
+    app = create_app(settings)
+    monkeypatch.setattr(app_module, "build_providers", fake_build_providers)
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/settings/test/provider/suwayomi",
+            json={
+                "suwayomi_enabled": "true",
+                "search_languages": "en",
+                "suwayomi_url": "http://suwayomi:4567",
+                "suwayomi_username": "",
+                "suwayomi_password": "",
+                "suwayomi_source_ids": "",
+                "suwayomi_mode": mode,
+                "suwayomi_managed_heap_mb": "512",
+                "suwayomi_extension_store": "",
+            },
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["ok"] is True
+        assert [item.suwayomi_mode for item in probed] == [mode]
+
+        invalid = client.post(
+            "/api/settings/test/provider/suwayomi",
+            json={"suwayomi_mode": mode, "suwayomi_extension_store": "ftp://x"},
+        )
+        assert invalid.status_code == 400
+        assert "suwayomi_extension_store" in invalid.json()["detail"]
+
+
 def test_authentication_is_configurable_and_password_stays_out_of_database(
     tmp_path: Path,
 ):
