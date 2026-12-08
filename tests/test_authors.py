@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -368,3 +369,64 @@ def test_local_series_without_creator_names_get_no_author(tmp_path: Path):
 
     assert authors.sync_library() == {"checked": 0, "linked": 0}
     assert database.list_authors() == []
+
+
+@pytest.mark.asyncio
+async def test_display_name_override_survives_refresh_until_cleared(tmp_path: Path):
+    record = work("40", "Ping Pong", ["Taiyou Matsumoto"])
+    authors, database, _source = registry(tmp_path, {"Taiyou Matsumoto": [record]})
+    manga_id, author_ids = add_work(authors, database, record)
+    author_id = author_ids[0]
+
+    page = authors.set_display_name_override(author_id, "  Taiyō   Matsumoto ")
+    assert page["author"] == "Taiyō Matsumoto"
+    assert page["display_name_override"] == "Taiyō Matsumoto"
+
+    page = await authors.refresh(author_id)
+
+    assert page["author"] == "Taiyō Matsumoto"
+    assert "Taiyou Matsumoto" in page["aliases"]
+    assert database.list_manga_authors(manga_id)[0]["name"] == "Taiyō Matsumoto"
+    assert database.manga_authors_by_series()[manga_id][0]["name"] == (
+        "Taiyō Matsumoto"
+    )
+    assert [item["display_name"] for item in database.list_authors()] == [
+        "Taiyō Matsumoto"
+    ]
+
+    page = authors.set_display_name_override(author_id, None)
+    assert page["display_name_override"] is None
+    assert database.list_authors_due(datetime.now(UTC).isoformat())[0]["id"] == (
+        author_id
+    )
+
+    page = await authors.refresh(author_id)
+
+    assert page["author"] == "Taiyou Matsumoto"
+    assert database.list_manga_authors(manga_id)[0]["name"] == "Taiyou Matsumoto"
+
+
+def test_display_name_override_rejects_blank_and_unknown_authors(tmp_path: Path):
+    authors, database, _source = registry(tmp_path)
+    _manga_id, author_ids = add_work(
+        authors, database, work("41", "Sunny", ["Taiyou Matsumoto"])
+    )
+
+    with pytest.raises(ValueError):
+        authors.set_display_name_override(author_ids[0], "   ")
+    with pytest.raises(KeyError):
+        authors.set_display_name_override("author-missing", "Someone")
+    assert database.get_author(author_ids[0])["display_name_override"] is None
+
+
+def test_merge_keeps_the_source_display_name_override(tmp_path: Path):
+    authors, database, _source = registry(tmp_path)
+    _first, target = add_work(authors, database, work("42", "First", ["Ann Example"]))
+    _second, source = add_work(authors, database, work("43", "Second", ["Bo Sample"]))
+    authors.set_display_name_override(source[0], "Chosen Name")
+
+    database.merge_authors(target[0], source[0], reason="test", evidence={})
+
+    merged = database.get_author(target[0])
+    assert merged["display_name"] == "Chosen Name"
+    assert merged["display_name_override"] == "Chosen Name"

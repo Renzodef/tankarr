@@ -103,6 +103,7 @@ from tankarr.models import (
     AddReleaseSourceRequest,
     AdoptRequest,
     ArtworkSelectionRequest,
+    AuthorDisplayNameRequest,
     CancelJobsRequest,
     ChapterSearchRequest,
     DismissAlertRequest,
@@ -2678,6 +2679,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 {
                     "id": record["id"],
                     "name": record["display_name"],
+                    "display_name_override": record["display_name_override"],
                     "aliases": [alias["name"] for alias in record["aliases"]],
                     "work_count": record["work_count"],
                     "library_manga_count": record["library_manga_count"],
@@ -2732,6 +2734,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if page["last_refreshed_at"] is None and (
             not next_refresh_at or next_refresh_at <= datetime.now(UTC).isoformat()
         ):
+            schedule_author_refresh([str(page["id"])])
+        return page
+
+    @app.put("/api/authors/{author_id}/display-name")
+    async def set_author_display_name(
+        author_id: str, request: AuthorDisplayNameRequest
+    ):
+        try:
+            page = await run_api_blocking(
+                authors.set_display_name_override, author_id, request.display_name
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Author not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if request.display_name is None:
+            # Restore the catalogue spelling now rather than at the next
+            # daily pass.
             schedule_author_refresh([str(page["id"])])
         return page
 

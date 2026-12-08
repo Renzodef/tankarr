@@ -145,6 +145,11 @@ class RenameMangaRequest(BaseModel):
     title: str = Field(min_length=1, max_length=200)
 
 
+class AuthorDisplayNameRequest(BaseModel):
+    # None clears the override and returns naming to metadata refreshes.
+    display_name: str | None = Field(min_length=1, max_length=200)
+
+
 class MetadataCorrelationsRequest(BaseModel):
     correlations: dict[str, str | None] = Field(min_length=1, max_length=10)
 
