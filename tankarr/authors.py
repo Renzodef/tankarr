@@ -389,6 +389,7 @@ class AuthorRegistry:
         return {
             "id": str(author["id"]),
             "author": str(author["display_name"]),
+            "display_name_override": author.get("display_name_override"),
             "aliases": aliases,
             "source": "mangabaka",
             # MangaBaka currently exposes creator names, not stable person IDs.
@@ -405,6 +406,26 @@ class AuthorRegistry:
             "merged_from": author.get("merged_from") or [],
             "redirected_from": author.get("redirected_from"),
         }
+
+    def set_display_name_override(
+        self, author_id: str, display_name: str | None
+    ) -> dict[str, Any]:
+        """Pin the author's shown name across refreshes, or clear it with None."""
+
+        name = None
+        if display_name is not None:
+            name = " ".join(display_name.split())
+            if not name:
+                raise ValueError("Display name must not be blank")
+        with self._database_lock:
+            author = self.database.get_author(author_id, include_works=False)
+            if author is None:
+                raise KeyError(author_id)
+            self.database.set_author_display_name_override(str(author["id"]), name)
+        page = self.page(str(author["id"]))
+        if page is None:
+            raise KeyError(author_id)
+        return page
 
     async def refresh(self, author_id: str) -> dict[str, Any]:
         async with self._refresh_lock:
@@ -484,6 +505,7 @@ class AuthorRegistry:
                         source_url="",
                     )
                     accepted_observed[name] = observed[name]
+                # update_author_display_name leaves a manual override alone.
                 if accepted_observed:
                     preferred = sorted(
                         accepted_observed,

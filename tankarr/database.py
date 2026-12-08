@@ -579,6 +579,8 @@ CREATE TABLE IF NOT EXISTS metadata_sync_state (
 CREATE TABLE IF NOT EXISTS author (
     id TEXT PRIMARY KEY,
     display_name TEXT NOT NULL,
+    -- Chosen by hand; while set it is the display name and refreshes keep it.
+    display_name_override TEXT,
     merged_into TEXT REFERENCES author(id),
     last_refreshed_at TEXT,
     next_refresh_at TEXT,
@@ -961,7 +963,7 @@ def clean_release_title(value: object) -> str:
 
 # Increment whenever initialize adds or changes a schema migration. The marker is
 # committed only after initialization succeeds; upgrades are backed up beforehand.
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 
 class Database:
@@ -1453,6 +1455,7 @@ class Database:
             )
             self._ensure_column(connection, "download_job", "planned_path", "TEXT")
             self._ensure_column(connection, "torrent_download", "indexer", "TEXT")
+            self._ensure_column(connection, "author", "display_name_override", "TEXT")
             # Organization checks historical paths for every owned chapter;
             # the active-job partial index cannot serve all-status lookups.
             # Create this after legacy migrations that can rebuild the table.
@@ -5300,12 +5303,41 @@ class Database:
         return list(result.values())
 
     def update_author_display_name(self, author_id: str, display_name: str) -> None:
+        """Apply the refresh-derived spelling unless a manual override is set."""
+
         with self.connect() as connection:
             self._require_author(connection, author_id)
             connection.execute(
-                "UPDATE author SET display_name=?, updated_at=? WHERE id=?",
+                "UPDATE author SET display_name=?, updated_at=? "
+                "WHERE id=? AND display_name_override IS NULL",
                 (display_name, utc_now(), author_id),
             )
+
+    def set_author_display_name_override(
+        self, author_id: str, display_name: str | None
+    ) -> None:
+        """Pin the shown name, or clear the pin with None.
+
+        The override is copied into display_name so every reader shows it.
+        Clearing keeps the current name and makes the author due for a refresh,
+        which restores the most observed catalogue spelling.
+        """
+
+        now = utc_now()
+        with self.connect() as connection:
+            self._require_author(connection, author_id)
+            if display_name is None:
+                connection.execute(
+                    "UPDATE author SET display_name_override=NULL, "
+                    "next_refresh_at=?, updated_at=? WHERE id=?",
+                    (now, now, author_id),
+                )
+            else:
+                connection.execute(
+                    "UPDATE author SET display_name=?, display_name_override=?, "
+                    "updated_at=? WHERE id=?",
+                    (display_name, display_name, now, author_id),
+                )
 
     def seed_author_work(self, author_id: str, card: dict[str, Any]) -> None:
         catalogue_id = str(card.get("external_id") or "").strip()
@@ -5683,6 +5715,20 @@ class Database:
                 "UPDATE author SET next_refresh_at=?, updated_at=? WHERE id=?",
                 (now, now, target_author_id),
             )
+            if source["display_name_override"]:
+                # A name chosen by hand survives the merge unless the target
+                # has its own.
+                connection.execute(
+                    """
+                    UPDATE author SET display_name=?, display_name_override=?
+                    WHERE id=? AND display_name_override IS NULL
+                    """,
+                    (
+                        source["display_name_override"],
+                        source["display_name_override"],
+                        target_author_id,
+                    ),
+                )
             connection.execute(
                 """
                 INSERT INTO author_merge (

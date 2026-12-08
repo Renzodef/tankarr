@@ -1440,6 +1440,46 @@ def test_author_page_is_persisted_from_mangabaka_and_lists_addable_works(
         assert body["source_url"] is None
         assert body["source_pages"] == []
 
+        renamed = client.put(
+            f"/api/authors/{author_id}/display-name",
+            json={"display_name": "Tést Author"},
+        )
+        assert renamed.status_code == 200, renamed.text
+        assert renamed.json()["author"] == "Tést Author"
+        assert renamed.json()["display_name_override"] == "Tést Author"
+        refreshed = client.post(f"/api/authors/{author_id}/refresh")
+        assert refreshed.status_code == 200, refreshed.text
+        assert refreshed.json()["author"] == "Tést Author"
+        listed = client.get("/api/authors").json()["authors"]
+        assert [(item["name"], item["display_name_override"]) for item in listed] == [
+            ("Tést Author", "Tést Author")
+        ]
+        series = client.get(f"/api/manga/{added.json()['id']}").json()
+        assert series["author_entities"][0]["name"] == "Tést Author"
+
+        assert (
+            client.put(
+                f"/api/authors/{author_id}/display-name", json={"display_name": ""}
+            ).status_code
+            == 422
+        )
+        assert (
+            client.put(
+                "/api/authors/author-missing/display-name",
+                json={"display_name": "Someone"},
+            ).status_code
+            == 404
+        )
+
+        cleared = client.put(
+            f"/api/authors/{author_id}/display-name", json={"display_name": None}
+        )
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json()["display_name_override"] is None
+        refreshed = client.post(f"/api/authors/{author_id}/refresh")
+        assert refreshed.status_code == 200, refreshed.text
+        assert refreshed.json()["author"] == "Test Author"
+
 
 def test_public_match_review_hides_the_download_reference():
     """A release review's payload keeps a Prowlarr download reference so
