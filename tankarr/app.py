@@ -3464,6 +3464,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
                 if key in updates
             }
+            if "category_override" in request.model_fields_set:
+                chosen = request.category_override
+                direct_updates["category_override"] = (
+                    None if chosen in (None, "automatic") else chosen
+                )
             if "authors_override" in updates:
                 chosen = updates["authors_override"]
                 database.set_manga_authors_override(

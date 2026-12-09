@@ -141,3 +141,67 @@ def test_the_library_and_the_series_page_carry_the_category(library_client):
     page = client.get("/api/manga/manga-1").json()
     assert card["category"] == "fumetto"
     assert page["category"] == "fumetto"
+
+
+def test_a_category_chosen_by_hand_decides_first():
+    metadata = classified("comic", "Manhwa", "ko")
+    assert series_category({"category_override": "comic"}, metadata) == "comic"
+    assert series_category({"category_override": "Light_Novel"}, None) == (
+        "light_novel"
+    )
+    # An empty or unknown override leaves the catalogue in charge.
+    assert series_category({"category_override": None}, metadata) == "manhwa"
+    assert series_category({"category_override": "poster"}, metadata) == "manhwa"
+
+
+def test_the_category_override_is_saved_shown_and_cleared(library_client):
+    client, database = library_client
+    assert client.get("/api/manga/manga-1").json()["category_override"] is None
+
+    response = client.patch("/api/manga/manga-1", json={"category_override": "comic"})
+    assert response.status_code == 200
+    assert response.json()["category_override"] == "comic"
+    assert response.json()["category"] == "comic"
+    page = client.get("/api/manga/manga-1").json()
+    assert page["category_override"] == "comic"
+    assert page["category"] == "comic"
+    card = next(
+        item
+        for item in client.get("/api/manga?fresh=true").json()
+        if item["id"] == "manga-1"
+    )
+    assert card["category"] == "comic"
+
+    # Other changes leave the override alone.
+    client.patch("/api/manga/manga-1", json={"status_override": "ended"})
+    assert client.get("/api/manga/manga-1").json()["category"] == "comic"
+
+    response = client.patch("/api/manga/manga-1", json={"category_override": None})
+    assert response.status_code == 200
+    assert response.json()["category_override"] is None
+    assert response.json()["category"] == "manga"
+
+    client.patch("/api/manga/manga-1", json={"category_override": "webtoon"})
+    response = client.patch(
+        "/api/manga/manga-1", json={"category_override": "automatic"}
+    )
+    assert response.json()["category_override"] is None
+    assert response.json()["category"] == "manga"
+
+
+def test_an_unknown_category_override_is_refused(library_client):
+    client, database = library_client
+    response = client.patch("/api/manga/manga-1", json={"category_override": "poster"})
+    assert response.status_code == 422
+    assert database.get_manga("manga-1")["category_override"] is None
+    with pytest.raises(ValueError):
+        database.update_manga("manga-1", {"category_override": "poster"})
+
+
+def test_the_category_override_is_in_the_api_schema(library_client):
+    client, _ = library_client
+    schema = client.get("/openapi.json").json()
+    field = schema["components"]["schemas"]["UpdateMangaRequest"]["properties"][
+        "category_override"
+    ]
+    assert "comic" in str(field) and "automatic" in str(field)
