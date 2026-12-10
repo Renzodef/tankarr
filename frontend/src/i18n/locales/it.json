@@ -643,7 +643,6 @@
   "Manual edition total": "Totale manuale dell'edizione",
   "Manual metadata overrides cleared; automatic and MangaDex identities restored.": "Sostituzioni manuali dei metadati rimosse; identità automatiche e MangaDex ripristinate.",
   "Manual override": "Sostituzione manuale",
-  "Manual up to date": "Aggiornata manualmente",
   "Manually excluded": "Escluso manualmente",
   "Manually marked up to date. All {total} {noun} are already imported.": "Segnata manualmente come aggiornata. Tutti i {total} {noun} sono già importati.",
   "Manually marked up to date. {downloaded} of {total} {noun} are imported; {suppressed} remain absent and are excluded from Missing and Wanted until Automatic is restored.": "Segnata manualmente come aggiornata. {downloaded} di {total} {noun} sono importati; {suppressed} restano assenti e sono esclusi da Mancanti e Ricercati finché non viene ripristinato Automatico.",
