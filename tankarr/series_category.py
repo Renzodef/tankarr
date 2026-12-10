@@ -1,9 +1,10 @@
-"""Kind of work shown in the Library: manga, manhwa, fumetto, light novel...
+"""Kind of work shown in the Library: manga, manhwa, manhua, comic or novel.
 
 A category chosen by hand (``category_override``) decides first; then the
 catalogue subtype; otherwise the work family
 (``content_kind``) together with the original language; otherwise the
-original language alone.
+original language alone. Comics from any western country share one
+category, every prose work is a novel, and a webtoon goes by its origin.
 """
 
 from __future__ import annotations
@@ -15,35 +16,35 @@ SeriesCategory = Literal[
     "manga",
     "manhwa",
     "manhua",
-    "webtoon",
-    "fumetto",
     "comic",
-    "bd",
-    "light_novel",
     "novel",
-    "book",
     "unknown",
 ]
 SERIES_CATEGORIES: tuple[str, ...] = get_args(SeriesCategory)
 
-_OWN_SUBTYPES = {"manhwa", "manhua", "light_novel", "novel"}
+# Categories of earlier releases, folded into the ones above.
+LEGACY_CATEGORIES = {
+    "fumetto": "comic",
+    "bd": "comic",
+    "webtoon": "comic",
+    "light_novel": "novel",
+    "book": "novel",
+}
+
+_OWN_SUBTYPES = {"manhwa", "manhua"}
+_NOVEL_SUBTYPES = {"light_novel", "novel", "web_novel"}
 _MANGA_SUBTYPES = {"manga", "one_shot", "doujinshi", "oel"}
 _COMIC_SUBTYPES = {"comic", "comics", "graphic_novel"}
-_WEBTOON_BY_LANGUAGE = {"ko": "manhwa", "zh": "manhua"}
-_COMIC_BY_LANGUAGE = {
-    "it": "fumetto",
-    "fr": "bd",
-    "ja": "manga",
-    "ko": "manhwa",
-    "zh": "manhua",
-}
-_BY_LANGUAGE = {
-    "ja": "manga",
-    "ko": "manhwa",
-    "zh": "manhua",
-    "it": "fumetto",
-    "fr": "bd",
-}
+_BY_ORIGIN = {"ja": "manga", "ko": "manhwa", "zh": "manhua"}
+_BY_LANGUAGE = {**_BY_ORIGIN, "it": "comic", "fr": "comic"}
+
+
+def known_category(value: object) -> str | None:
+    """A category name, or a legacy one mapped to it; ``None`` otherwise."""
+
+    category = _text(value)
+    category = LEGACY_CATEGORIES.get(category, category)
+    return category if category in SERIES_CATEGORIES else None
 
 
 def _text(value: object) -> str:
@@ -55,8 +56,8 @@ def series_category(
 ) -> str:
     """Return one of ``SERIES_CATEGORIES`` for a series and its catalogue data."""
 
-    override = _text(manga.get("category_override"))
-    if override in SERIES_CATEGORIES:
+    override = known_category(manga.get("category_override"))
+    if override:
         return override
 
     meta = metadata if isinstance(metadata, dict) else {}
@@ -83,16 +84,16 @@ def series_category(
 
     if subtype in _OWN_SUBTYPES:
         return subtype
+    if subtype in _NOVEL_SUBTYPES:
+        return "novel"
     if subtype in _MANGA_SUBTYPES:
         return "manga"
     if subtype in _COMIC_SUBTYPES:
         kind = "comic"
     if kind == "manga":
         return "manga"
-    if kind == "webtoon":
-        return _WEBTOON_BY_LANGUAGE.get(language, "webtoon")
-    if kind == "comic":
-        return _COMIC_BY_LANGUAGE.get(language, "comic")
+    if kind in {"webtoon", "comic"}:
+        return _BY_ORIGIN.get(language, "comic")
     if kind == "book":
-        return "light_novel" if language == "ja" else "book"
+        return "novel"
     return _BY_LANGUAGE.get(language, "unknown")

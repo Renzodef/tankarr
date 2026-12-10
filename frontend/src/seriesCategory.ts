@@ -1,4 +1,4 @@
-// Kind of work of a series (manga, manhwa, fumetto...), as the server computes
+// Kind of work of a series (manga, manhwa, manhua, comic, novel), as the server computes
 // it, plus the Library's category filter and its remembered choice.
 import { msg, t } from "./i18n";
 
@@ -6,13 +6,8 @@ export const SERIES_CATEGORIES = [
   "manga",
   "manhwa",
   "manhua",
-  "webtoon",
-  "fumetto",
   "comic",
-  "bd",
-  "light_novel",
   "novel",
-  "book",
   "unknown",
 ] as const;
 
@@ -24,13 +19,8 @@ const LABELS: Record<SeriesCategory, string> = {
   manga: msg("Manga"),
   manhwa: msg("Manhwa"),
   manhua: msg("Manhua"),
-  webtoon: msg("Webtoon"),
-  fumetto: msg("Fumetto"),
   comic: msg("Comic"),
-  bd: msg("Bande dessinée"),
-  light_novel: msg("Light novel"),
   novel: msg("Novel"),
-  book: msg("Book"),
   unknown: msg("Other"),
 };
 

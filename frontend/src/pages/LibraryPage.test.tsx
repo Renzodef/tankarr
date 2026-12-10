@@ -25,7 +25,7 @@ const series = (id: string, title: string, language: string, category?: string) 
 
 const rows = [
   series("a", "Alpha story", "en", "manga"),
-  series("b", "Beta story", "it", "fumetto"),
+  series("b", "Beta story", "it", "comic"),
   series("c", "Gamma story", "en", "manga"),
 ];
 
@@ -79,17 +79,17 @@ it("filters the library by category and labels each cover", () => {
   expect(Array.from((category as HTMLSelectElement).options).map((option) => option.textContent)).toEqual([
     "All categories",
     "Manga (2)",
-    "Fumetto (1)",
+    "Comic (1)",
   ]);
   expect(Array.from(document.querySelectorAll(".poster-category")).map((node) => node.textContent)).toEqual([
     "Manga",
-    "Fumetto",
+    "Comic",
     "Manga",
   ]);
 
-  fireEvent.change(category, { target: { value: "fumetto" } });
+  fireEvent.change(category, { target: { value: "comic" } });
   expect(titles()).toEqual(["Beta story"]);
-  expect(window.localStorage.getItem("tankarr.library.category.v1")).toBe("fumetto");
+  expect(window.localStorage.getItem("tankarr.library.category.v1")).toBe("comic");
 
   fireEvent.change(screen.getByRole("combobox", { name: "Filter library by language" }), { target: { value: "en" } });
   expect(titles()).toEqual([]);
