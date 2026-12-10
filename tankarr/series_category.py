@@ -1,6 +1,7 @@
 """Kind of work shown in the Library: manga, manhwa, fumetto, light novel...
 
-The catalogue subtype decides first; otherwise the work family
+A category chosen by hand (``category_override``) decides first; then the
+catalogue subtype; otherwise the work family
 (``content_kind``) together with the original language; otherwise the
 original language alone.
 """
@@ -8,9 +9,9 @@ original language alone.
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Literal, get_args
 
-SERIES_CATEGORIES = (
+SeriesCategory = Literal[
     "manga",
     "manhwa",
     "manhua",
@@ -22,7 +23,8 @@ SERIES_CATEGORIES = (
     "novel",
     "book",
     "unknown",
-)
+]
+SERIES_CATEGORIES: tuple[str, ...] = get_args(SeriesCategory)
 
 _OWN_SUBTYPES = {"manhwa", "manhua", "light_novel", "novel"}
 _MANGA_SUBTYPES = {"manga", "one_shot", "doujinshi", "oel"}
@@ -52,6 +54,10 @@ def series_category(
     manga: dict[str, Any], metadata: dict[str, Any] | None = None
 ) -> str:
     """Return one of ``SERIES_CATEGORIES`` for a series and its catalogue data."""
+
+    override = _text(manga.get("category_override"))
+    if override in SERIES_CATEGORIES:
+        return override
 
     meta = metadata if isinstance(metadata, dict) else {}
     classification = meta.get("classification")

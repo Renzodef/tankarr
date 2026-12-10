@@ -36,6 +36,7 @@ from tankarr.library_snapshot import (
     install_revision_triggers,
 )
 from tankarr.numbering_reconciliation import reconcile_numbering
+from tankarr.series_category import SERIES_CATEGORIES
 from tankarr.series_summary import publication_summary
 from tankarr.series_unit import is_volume_release, select_releases
 from tankarr.source_circuit import circuit_delay_seconds
@@ -96,6 +97,7 @@ CREATE TABLE IF NOT EXISTS manga (
     source_id TEXT,
     reader_mode_override TEXT,
     reader_direction_override TEXT,
+    category_override TEXT,
     preferred_language TEXT NOT NULL DEFAULT 'en',
     monitor_mode TEXT NOT NULL DEFAULT 'none',
     future_monitoring_allowed INTEGER NOT NULL DEFAULT 1,
@@ -1128,6 +1130,7 @@ class Database:
             self._ensure_column(
                 connection, "manga", "reader_direction_override", "TEXT"
             )
+            self._ensure_column(connection, "manga", "category_override", "TEXT")
             self._ensure_column(
                 connection,
                 "manga",
@@ -2122,8 +2125,17 @@ class Database:
             "expected_count_override",
             "expected_count_unit_override",
             "edition_book_count",
+            "category_override",
         }
         selected = {key: value for key, value in updates.items() if key in allowed}
+        if "category_override" in selected:
+            category = str(selected["category_override"] or "").strip().casefold()
+            if category in {"", "automatic"}:
+                selected["category_override"] = None
+            elif category in SERIES_CATEGORIES:
+                selected["category_override"] = category
+            else:
+                raise ValueError(f"Unsupported series category: {category}")
         if "series_unit_strategy" in selected:
             raw = selected["series_unit_strategy"]
             if raw is None:

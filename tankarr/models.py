@@ -4,6 +4,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
+from tankarr.series_category import SeriesCategory
+
 MonitorMode = Literal["all", "future", "existing", "none"]
 
 
@@ -74,6 +76,9 @@ class UpdateMangaRequest(BaseModel):
     authors_override: list[str] | Literal["automatic"] | None = Field(
         default=None, max_length=20
     )
+    # The kind of work chosen by hand when the catalogue gets it wrong.
+    # ``null`` or "automatic" clears it and the catalogue decides again.
+    category_override: SeriesCategory | Literal["automatic"] | None = None
 
 
 class ChapterMapBoundaryRequest(BaseModel):
