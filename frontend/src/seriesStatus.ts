@@ -135,7 +135,7 @@ export function libraryStatus(manga: Manga): SeriesStatusBadge {
     const suppressed = summary.raw_missing_count ?? Math.max(0, total - downloaded);
     return {
       key: "up_to_date",
-      label: t("Manual up to date"),
+      label: t("Up to date"),
       kind: "success",
       title: suppressed
         ? t("Manually marked up to date. {downloaded} of {total} {noun} are imported; {suppressed} remain absent and are excluded from Missing and Wanted until Automatic is restored.", { downloaded, total, noun, suppressed })
