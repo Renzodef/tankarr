@@ -36,7 +36,7 @@ from tankarr.library_snapshot import (
     install_revision_triggers,
 )
 from tankarr.numbering_reconciliation import reconcile_numbering
-from tankarr.series_category import SERIES_CATEGORIES
+from tankarr.series_category import known_category
 from tankarr.series_summary import publication_summary
 from tankarr.series_unit import is_volume_release, select_releases
 from tankarr.source_circuit import circuit_delay_seconds
@@ -2132,8 +2132,8 @@ class Database:
             category = str(selected["category_override"] or "").strip().casefold()
             if category in {"", "automatic"}:
                 selected["category_override"] = None
-            elif category in SERIES_CATEGORIES:
-                selected["category_override"] = category
+            elif known_category(category):
+                selected["category_override"] = known_category(category)
             else:
                 raise ValueError(f"Unsupported series category: {category}")
         if "series_unit_strategy" in selected:

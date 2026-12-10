@@ -1,4 +1,4 @@
-"""The Library groups series by kind of work: manga, manhwa, fumetto..."""
+"""The Library groups series by kind of work: manga, manhwa, manhua, comic, novel."""
 
 from __future__ import annotations
 
@@ -28,8 +28,9 @@ def classified(kind=None, subtype=None, language=None):
     [
         ("Manhwa", "manhwa"),
         ("Manhua", "manhua"),
-        ("Light Novel", "light_novel"),
-        ("light-novel", "light_novel"),
+        ("Light Novel", "novel"),
+        ("light-novel", "novel"),
+        ("Web Novel", "novel"),
         ("Novel", "novel"),
         ("Manga", "manga"),
         ("One Shot", "manga"),
@@ -47,22 +48,24 @@ def test_the_catalogue_subtype_decides_first(subtype, expected):
     [
         ("webtoon", "ko", "manhwa"),
         ("webtoon", "zh", "manhua"),
-        ("webtoon", "en", "webtoon"),
-        ("webtoon", None, "webtoon"),
-        ("comic", "it", "fumetto"),
-        ("comic", "fr", "bd"),
+        ("webtoon", "ja", "manga"),
+        ("webtoon", "en", "comic"),
+        ("webtoon", None, "comic"),
+        ("comic", "it", "comic"),
+        ("comic", "fr", "comic"),
+        ("comic", "es", "comic"),
         ("comic", "ja", "manga"),
         ("comic", "ko", "manhwa"),
         ("comic", "zh-hk", "manhua"),
         ("comic", "en", "comic"),
-        ("book", "ja", "light_novel"),
-        ("book", "en", "book"),
+        ("book", "ja", "novel"),
+        ("book", "en", "novel"),
         ("manga", "ko", "manga"),
         ("unknown", "ja", "manga"),
         ("unknown", "ko", "manhwa"),
         ("unknown", "zh", "manhua"),
-        ("unknown", "it", "fumetto"),
-        ("unknown", "fr", "bd"),
+        ("unknown", "it", "comic"),
+        ("unknown", "fr", "comic"),
         ("unknown", "en", "unknown"),
         (None, None, "unknown"),
     ],
@@ -73,13 +76,13 @@ def test_the_family_and_original_language_decide_next(kind, language, expected):
 
 def test_a_comic_subtype_reads_the_language_like_a_comic():
     metadata = classified("book", "Graphic Novel", "fr")
-    assert series_category({}, metadata) == "bd"
+    assert series_category({}, metadata) == "comic"
 
 
 def test_the_series_row_fills_in_what_the_catalogue_lacks():
     assert series_category({"original_language": "ko"}, None) == "manhwa"
     assert series_category({"original_language": "it"}, {"content_kind": "comic"}) == (
-        "fumetto"
+        "comic"
     )
     assert series_category({}, {"work_type": "Manhua"}) == "manhua"
     # The catalogue's corroborated language wins over the stored one.
@@ -139,16 +142,17 @@ def test_the_library_and_the_series_page_carry_the_category(library_client):
         if item["id"] == "manga-1"
     )
     page = client.get("/api/manga/manga-1").json()
-    assert card["category"] == "fumetto"
-    assert page["category"] == "fumetto"
+    assert card["category"] == "comic"
+    assert page["category"] == "comic"
 
 
 def test_a_category_chosen_by_hand_decides_first():
     metadata = classified("comic", "Manhwa", "ko")
     assert series_category({"category_override": "comic"}, metadata) == "comic"
-    assert series_category({"category_override": "Light_Novel"}, None) == (
-        "light_novel"
-    )
+    assert series_category({"category_override": "Novel"}, None) == "novel"
+    # Overrides saved by earlier releases fold into the current categories.
+    assert series_category({"category_override": "fumetto"}, None) == "comic"
+    assert series_category({"category_override": "light_novel"}, None) == "novel"
     # An empty or unknown override leaves the catalogue in charge.
     assert series_category({"category_override": None}, metadata) == "manhwa"
     assert series_category({"category_override": "poster"}, metadata) == "manhwa"
@@ -181,7 +185,7 @@ def test_the_category_override_is_saved_shown_and_cleared(library_client):
     assert response.json()["category_override"] is None
     assert response.json()["category"] == "manga"
 
-    client.patch("/api/manga/manga-1", json={"category_override": "webtoon"})
+    client.patch("/api/manga/manga-1", json={"category_override": "novel"})
     response = client.patch(
         "/api/manga/manga-1", json={"category_override": "automatic"}
     )
@@ -205,3 +209,21 @@ def test_the_category_override_is_in_the_api_schema(library_client):
         "category_override"
     ]
     assert "comic" in str(field) and "automatic" in str(field)
+
+
+def test_only_five_categories_remain():
+    assert SERIES_CATEGORIES == (
+        "manga",
+        "manhwa",
+        "manhua",
+        "comic",
+        "novel",
+        "unknown",
+    )
+
+
+def test_a_retired_category_is_refused_by_the_api(library_client):
+    client, database = library_client
+    response = client.patch("/api/manga/manga-1", json={"category_override": "fumetto"})
+    assert response.status_code == 422
+    assert database.get_manga("manga-1")["category_override"] is None

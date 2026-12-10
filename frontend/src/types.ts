@@ -614,7 +614,7 @@ export type Manga = MangaSummary & {
   reader_mode_override?: "manga" | "webtoon" | null;
   reader_direction_override?: "ltr" | "rtl" | null;
   effective_series_unit?: SeriesUnit;
-  /** Kind of work computed by the server: manga, manhwa, fumetto... */
+  /** Kind of work computed by the server: manga, manhwa, manhua, comic, novel */
   category?: string | null;
   book_total_count?: number | null;
   chapter_total_count?: number | null;
