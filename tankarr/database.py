@@ -9556,6 +9556,10 @@ class Database:
         return int(row["n"] or 0)
 
     def iter_torrent_cleanup(self) -> Iterator[dict[str, Any]]:
+        yield from self._iter_imported_torrents()
+        yield from self._iter_refused_torrents()
+
+    def _iter_imported_torrents(self):
         """Walk retained imports in bounded pages, even while rows are removed."""
         before_id = None
         while batch := self.list_torrent_downloads(
@@ -9563,6 +9567,20 @@ class Database:
             limit=200,
             before_id=before_id,
             exclude_removed=True,
+        ):
+            yield from batch
+            before_id = int(batch[-1]["id"])
+
+    def _iter_refused_torrents(self) -> Iterator[dict[str, Any]]:
+        """Walk refused downloads kept seeding under remove_when_seeded, in
+        bounded pages. The retention flag is filtered in SQL."""
+        before_id = None
+        while batch := self.list_torrent_downloads(
+            statuses=("failed",),
+            limit=200,
+            before_id=before_id,
+            exclude_removed=True,
+            evidence_flag="retain_until_seeded",
         ):
             yield from batch
             before_id = int(batch[-1]["id"])

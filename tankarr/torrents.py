@@ -1,11 +1,9 @@
 from __future__ import annotations
 
 import asyncio
-import itertools
 import logging
 import os
 import shutil
-from collections.abc import Iterator
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -184,37 +182,16 @@ class TorrentManager:
             message=f"{job.get('message') or 'Imported'} · {note}",
         )
 
-    def _iter_seeding_refusals(self) -> Iterator[dict[str, Any]]:
-        """Walk refused downloads kept seeding under remove_when_seeded, in
-        bounded pages. The retention flag is filtered in SQL."""
-        before_id = None
-        while batch := self.database.list_torrent_downloads(
-            statuses=("failed",),
-            limit=200,
-            before_id=before_id,
-            exclude_removed=True,
-            evidence_flag="retain_until_seeded",
-        ):
-            yield from batch
-            before_id = int(batch[-1]["id"])
-
     async def _finish_seeded(self) -> int:
-        """remove_when_seeded: drop torrents qBittorrent has paused at its
-        ratio/time limits. Nothing happens under the other actions.
-
-        One loop visits both retained imports and refused downloads that are
-        kept seeding under this action: when qBittorrent reports either one
-        paused at its share limits, the client entry and its files go.
+        """remove_when_seeded: drop imported or refused torrents
+        qBittorrent has paused at its ratio/time limits.
+        Nothing happens under the other actions.
         """
 
         if self.completed_action != "remove_when_seeded":
             return 0
         removed = 0
-        jobs = itertools.chain(
-            self.database.iter_torrent_cleanup(),
-            self._iter_seeding_refusals(),
-        )
-        for job in jobs:
+        for job in self.database.iter_torrent_cleanup():
             if str(job.get("qbit_state") or "").casefold() == "removed":
                 continue
             if (job.get("language_evidence") or {}).get("translation_request"):
