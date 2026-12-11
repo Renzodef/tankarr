@@ -460,9 +460,26 @@ class AuthorRegistry:
                             continue
                         records[external_id] = record
                 if not records:
-                    raise RuntimeError(
-                        "MangaBaka returned no works for a credited library author"
+                    # MangaBaka has no staff entry for many western comics
+                    # creators credited in the library. Finding nothing is a
+                    # normal outcome, not a failure: keep the works already
+                    # linked (never wipe them on an empty answer) and check
+                    # again at the regular interval.
+                    refreshed_at = datetime.now(UTC)
+                    self.database.mark_author_refreshed(
+                        canonical_id,
+                        refreshed_at=refreshed_at.isoformat(),
+                        next_refresh_at=(
+                            refreshed_at
+                            + timedelta(
+                                hours=self.settings.author_refresh_interval_hours
+                            )
+                        ).isoformat(),
                     )
+                    page = self.page(canonical_id)
+                    if page is None:
+                        raise RuntimeError("Refreshed author disappeared")
+                    return page
                 cards = [catalogue_card(record) for record in records.values()]
                 observed = Counter[str]()
                 for record in records.values():

@@ -5449,6 +5449,23 @@ class Database:
                 (refreshed_at, next_refresh_at, refreshed_at, author_id),
             )
 
+    def mark_author_refreshed(
+        self, author_id: str, *, refreshed_at: str, next_refresh_at: str
+    ) -> None:
+        """Record a successful refresh that found no works, keeping links."""
+
+        with self.connect() as connection:
+            self._require_author(connection, author_id)
+            connection.execute(
+                """
+                UPDATE author
+                SET last_refreshed_at=?, next_refresh_at=?, refresh_failures=0,
+                    last_refresh_error=NULL, updated_at=?
+                WHERE id=?
+                """,
+                (refreshed_at, next_refresh_at, refreshed_at, author_id),
+            )
+
     def record_author_refresh_failure(
         self, author_id: str, *, error: str, next_refresh_at: str
     ) -> None:

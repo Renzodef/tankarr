@@ -430,3 +430,27 @@ def test_merge_keeps_the_source_display_name_override(tmp_path: Path):
     merged = database.get_author(target[0])
     assert merged["display_name"] == "Chosen Name"
     assert merged["display_name_override"] == "Chosen Name"
+
+
+@pytest.mark.asyncio
+async def test_refresh_without_catalogue_works_keeps_known_works_and_succeeds(
+    tmp_path: Path,
+):
+    # Western comics authors are credited in the library but MangaBaka's
+    # author search finds nothing for them: that is not a refresh failure.
+    record = work("50", "Sin City", ["Frank Miller"])
+    authors, database, source = registry(tmp_path, {})
+    _manga_id, author_ids = add_work(authors, database, record)
+    author_id = author_ids[0]
+
+    page = await authors.refresh(author_id)
+
+    assert source.queries == ["Frank Miller"]
+    stored = database.get_author(author_id)
+    assert stored["work_ids"] == ["50"]
+    assert stored["refresh_failures"] == 0
+    assert stored["last_refresh_error"] is None
+    assert stored["last_refreshed_at"] is not None
+    assert stored["next_refresh_at"] > datetime.now(UTC).isoformat()
+    assert page["author"] == "Frank Miller"
+    assert database.list_authors_due(datetime.now(UTC).isoformat()) == []
