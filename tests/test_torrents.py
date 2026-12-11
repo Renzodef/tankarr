@@ -20,6 +20,7 @@ from tankarr.importer import (
     TorrentImportAmbiguous,
     infer_numbered_name,
 )
+from tankarr.internet_archive import PROTOCOL as DIRECT_PROTOCOL
 from tankarr.service import ExternalImportConflict, TankarrService
 from tankarr.torrent_utils import (
     release_number_hints,
@@ -1958,13 +1959,22 @@ async def test_legacy_recycle_pending_row_on_a_read_only_mount_is_kept_for_revie
     assert await manager.poll_once() == {"checked": 0, "imported": 0}
 
 
-def refusal_context(tmp_path: Path, action: str):
+def refusal_context(tmp_path: Path, action: str, protocol: str = "torrent"):
     """A manager running with the given torrent_completed_action and one grab
-    whose payload is complete in the download folder."""
+    whose payload is complete in the download folder (the download mount for
+    torrents and usenet, the staging directory for direct downloads)."""
     database = Database(tmp_path / "tankarr.sqlite3")
     database.initialize()
     seed(database)
-    job = database.create_torrent_download("kamui", release())
+    item = (
+        release()
+        if protocol == "torrent"
+        else {**release(info_hash="d" * 40), "protocol": protocol}
+    )
+    job = database.create_torrent_download("kamui", item)
+    if protocol != "torrent":
+        database.set_torrent_download_protocol(job["id"], protocol)
+        job = database.get_torrent_download(job["id"])
     content = tmp_path / "download"
     content.mkdir()
     (content / "v1.cbz").write_bytes(b"refused bytes")
@@ -1977,6 +1987,15 @@ def refusal_context(tmp_path: Path, action: str):
     }
     service = FakeService(tmp_path)
     service.settings.torrent_completed_action = action
+    sab = None
+    if protocol == "usenet":
+        service.settings.usenet_download_dir = tmp_path
+        job = database.update_torrent_download(job["id"], client_id="SABnzbd_nzo_1")
+        sab = FakeSAB(content)
+    elif protocol == DIRECT_PROTOCOL:
+        content = tmp_path / "data" / "direct-downloads" / str(job["id"])
+        content.mkdir(parents=True)
+        (content / "v1.cbz").write_bytes(b"refused bytes")
     manager = TorrentManager(
         database,
         service,
@@ -1984,6 +2003,7 @@ def refusal_context(tmp_path: Path, action: str):
         FakeMetadata(),
         FakeProwlarr(),
         qbit,
+        sabnzbd=sab,
     )
     return database, manager, qbit, job, content
 
@@ -2010,9 +2030,12 @@ async def test_refused_seed_keeps_client_entry_files_and_row_visible(tmp_path: P
 
 
 @pytest.mark.asyncio
-async def test_refused_remove_after_import_deletes_client_entry_and_files_now(
+async def test_refused_remove_after_import_moves_the_payload_to_the_recycle_bin(
     tmp_path: Path,
 ):
+    """remove_after_import on a refused import detaches the client entry
+    without deleting files and retires the payload to the recycle bin,
+    where the retention days apply."""
     database, manager, qbit, job, content = refusal_context(
         tmp_path, "remove_after_import"
     )
@@ -2024,7 +2047,13 @@ async def test_refused_remove_after_import_deletes_client_entry_and_files_now(
     assert refused["status"] == "failed"
     assert refused["qbit_state"] == "removed"
     assert "language conflict" in refused["message"]
-    assert qbit.deleted == [(job["info_hash"], True)]
+    assert qbit.deleted == [(job["info_hash"], False)]
     assert not content.exists()
-    assert "retired_payload" not in refused["language_evidence"]
-    assert not (tmp_path / ".tankarr-download-recycle").exists()
+    recycle_bin = tmp_path / ".tankarr-download-recycle"
+    retired = Path(refused["language_evidence"]["retired_payload"])
+    assert retired.is_relative_to(recycle_bin)
+    assert (retired / "v1.cbz").read_bytes() == b"refused bytes"
+    assert any(entry.suffix == ".json" for entry in recycle_bin.iterdir())
+    row = database.get_torrent_download(job["id"])
+    assert row["qbit_state"] == "removed"
+    assert row["language_evidence"]["retired_payload"] == str(retired)

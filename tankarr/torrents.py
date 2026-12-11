@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import shutil
+import uuid
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -370,9 +371,12 @@ class TorrentManager:
     async def _refuse_import(self, job, content, message, *, evidence=None):
         """Fail the job with the refusal reason and apply the same
         torrent_completed_action an imported torrent gets: seed leaves the
-        client entry and payload untouched for review, remove_after_import
-        removes both immediately, and remove_when_seeded keeps the torrent
-        seeding until _finish_seeded removes it at the share limits."""
+        client entry and payload untouched for review, remove_when_seeded
+        keeps a torrent seeding until _finish_seeded removes it at the share
+        limits, and remove_after_import (plus remove_when_seeded for the
+        protocols the seeding sweep cannot watch) detaches the client entry
+        without deleting files and moves the payload to the recycle bin,
+        where the retention days apply."""
         evidence = dict(
             evidence if evidence is not None else job.get("language_evidence") or {}
         )
@@ -396,47 +400,43 @@ class TorrentManager:
                 qbit_state="seeding",
                 language_evidence=evidence,
             )
+        if action == "seed":
+            # The payload stays in the download folder and the row stays
+            # visible for the operator's review.
+            self.database.update_torrent_download(
+                job["id"],
+                status="failed",
+                progress=1,
+                content_path=content,
+                message=message,
+                language_evidence=evidence,
+            )
+            return self.database.update_torrent_download(
+                job["id"], qbit_state="review_required"
+            )
+        # remove_after_import, plus remove_when_seeded for usenet/direct, the
+        # protocols the seeding sweep cannot watch: detach the client entry
+        # without deleting files and retire the payload to the recycle bin,
+        # as a refusal did before the completed-action handling existed.
+        # The seeding period is the retention window for seed and torrent
+        # remove_when_seeded; the bin covers the actions with no seeding
+        # window. A retirement that fails here stays recycle_pending and is
+        # retried by the poll sweep.
+        evidence["payload_retirement_key"] = uuid.uuid4().hex
         failed = self.database.update_torrent_download(
             job["id"],
             status="failed",
             progress=1,
             content_path=content,
             message=message,
+            qbit_state="recycle_pending",
             language_evidence=evidence,
         )
-        if action == "seed":
-            # The payload stays in the download folder and the row stays
-            # visible for the operator's review.
-            return self.database.update_torrent_download(
-                job["id"], qbit_state="review_required"
-            )
-        # remove_after_import, plus remove_when_seeded for protocols the
-        # seeding sweep cannot watch: remove the client entry and delete the
-        # files now, exactly as the imported path does after import.
         if self._is_direct(job):
-            self._discard_direct_files(failed)
-            return self.database.update_torrent_download(
-                job["id"], qbit_state="removed"
-            )
-        try:
-            return await self._remove_from_client(
-                failed,
-                "removed from SABnzbd" if usenet else "removed from qBittorrent",
-            )
-        except Exception as exc:  # noqa: BLE001 - the refusal stands either way
-            logger.warning(
-                "Refused job %s could not be removed from the client: %s",
-                job["id"],
-                redact_secrets(str(exc))[:300],
-            )
-            return self.database.update_torrent_download(
-                job["id"],
-                qbit_state="review_required",
-                message=(
-                    f"{message} · could not remove from the client: "
-                    f"{redact_secrets(str(exc))[:300]}"
-                ),
-            )
+            task = self._direct_tasks.pop(int(failed["id"]), None)
+            if task is not None and not task.done():
+                task.cancel()
+        return await self._recycle_rejected_payload(failed)
 
     async def sweep_orphans(self) -> dict[str, Any]:
         """Remove Tankarr's own torrents in its category that no job references.
@@ -876,8 +876,8 @@ class TorrentManager:
             checked = 0
             imported = 0
             # Apply the current per-file rules to unfinished legacy decisions.
-            # The recycle bin is only for these pre-existing recycle_pending
-            # rows: new refusals follow torrent_completed_action instead.
+            # The recycle sweep retries every payload retirement that did not
+            # finish, including refusals under the delete completed actions.
             if not getattr(self.settings, "restored_safe_mode", False):
                 for failed in self.database.list_torrent_downloads(
                     statuses=("failed",), limit=500

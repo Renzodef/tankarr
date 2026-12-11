@@ -4,6 +4,7 @@ import pytest
 
 from tankarr.database import Database
 from tankarr.download_recycle import BIN_NAME
+from tankarr.internet_archive import PROTOCOL as DIRECT_PROTOCOL
 from tankarr.torrents import TorrentManager
 from tests.test_torrents import (
     FakeMetadata,
@@ -146,13 +147,26 @@ async def test_misconfigured_download_root_cannot_retire_library(tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "action", ["seed", "remove_after_import", "remove_when_seeded"]
+    "action,protocol",
+    [
+        ("seed", "torrent"),
+        ("remove_after_import", "torrent"),
+        ("remove_when_seeded", "torrent"),
+        ("remove_after_import", "usenet"),
+        ("remove_when_seeded", "usenet"),
+        ("remove_after_import", DIRECT_PROTOCOL),
+        ("remove_when_seeded", DIRECT_PROTOCOL),
+    ],
 )
-async def test_refusal_never_uses_the_recycle_bin(tmp_path, action):
-    """Whatever the completed action, a refused import leaves no recycle-bin
-    entry: seed keeps the payload in the download folder, the delete
-    actions remove it with the client entry."""
-    database, manager, qbit, job, content = refusal_context(tmp_path, action)
+async def test_refusal_completed_action_matrix(tmp_path, action, protocol):
+    """A refused import follows torrent_completed_action: seed keeps the client
+    entry and payload for review, remove_when_seeded keeps a torrent seeding
+    until the sweep reaps it, and every other combination (remove_after_import,
+    plus remove_when_seeded for the protocols the seeding sweep cannot watch)
+    detaches the client entry without deleting files and moves the payload to
+    the recycle bin, where the retention days apply."""
+    database, manager, qbit, job, content = refusal_context(tmp_path, action, protocol)
+    bin_root = manager.direct_download_dir if protocol == DIRECT_PROTOCOL else tmp_path
 
     refused = await manager._refuse_import(
         job, content, "Import refused: language conflict"
@@ -160,19 +174,32 @@ async def test_refusal_never_uses_the_recycle_bin(tmp_path, action):
 
     assert refused["status"] == "failed"
     assert "language conflict" in refused["message"]
-    assert "retired_payload" not in refused["language_evidence"]
-    assert not (tmp_path / BIN_NAME).exists()
-    if action == "remove_when_seeded":
-        assert qbit.deleted == []
-        assert refused["qbit_state"] == "seeding"
-        assert (content / "v1.cbz").read_bytes() == b"refused bytes"
-    elif action == "remove_after_import":
-        assert qbit.deleted == [(job["info_hash"], True)]
-        assert not content.exists()
-    else:
-        assert qbit.deleted == []
+    if action == "seed":
         assert refused["qbit_state"] == "review_required"
+        assert qbit.deleted == []
         assert (content / "v1.cbz").read_bytes() == b"refused bytes"
+        assert "retired_payload" not in refused["language_evidence"]
+        assert not (bin_root / BIN_NAME).exists()
+    elif action == "remove_when_seeded" and protocol == "torrent":
+        assert refused["qbit_state"] == "seeding"
+        assert qbit.deleted == []
+        assert (content / "v1.cbz").read_bytes() == b"refused bytes"
+        assert "retired_payload" not in refused["language_evidence"]
+        assert not (bin_root / BIN_NAME).exists()
+    else:
+        if protocol == "usenet":
+            assert manager.sabnzbd.deleted == [("SABnzbd_nzo_1", False)]
+        elif protocol == "torrent":
+            assert qbit.deleted == [(job["info_hash"], False)]
+        else:
+            assert qbit.deleted == []
+        assert refused["qbit_state"] == "removed"
+        assert not content.exists()
+        retired = Path(refused["language_evidence"]["retired_payload"])
+        recycle_bin = bin_root / BIN_NAME
+        assert retired.is_relative_to(recycle_bin)
+        assert (retired / "v1.cbz").read_bytes() == b"refused bytes"
+        assert any(entry.suffix == ".json" for entry in recycle_bin.iterdir())
 
 
 @pytest.mark.asyncio
