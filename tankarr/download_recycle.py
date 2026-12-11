@@ -124,10 +124,18 @@ def _recycle_directory(root: Path, *, create: bool):
                     ) from None
                 _write_json(recycle_fd, MARKER_NAME, marker)
             else:
-                if recorded != marker:
+                # Device numbers are not stable across remounts (FUSE such as
+                # mergerfs, NFS, some USB disks): the root inode identifies the
+                # root, and the bin was just checked to be on its filesystem.
+                if (
+                    recorded.get("format") != FORMAT
+                    or recorded.get("root_inode") != marker["root_inode"]
+                ):
                     raise DownloadRecycleConflict(
                         "Download recycle ownership marker differs from its root"
                     )
+                if recorded != marker:
+                    _write_json(recycle_fd, MARKER_NAME, marker)
             yield root_fd, recycle_fd
         finally:
             os.close(recycle_fd)
@@ -190,7 +198,10 @@ def _fingerprint(info: os.stat_result) -> dict[str, int]:
 
 def _matches(info: os.stat_result, expected: dict[str, int], *, purging=False) -> bool:
     current = _fingerprint(info)
-    keys = ("device", "inode", "kind") if purging else expected.keys()
+    # The device number changes when the downloads filesystem is remounted, so
+    # it never proves a payload changed; callers compare live device numbers to
+    # keep a payload on the root's filesystem.
+    keys = ("inode", "kind") if purging else expected.keys() - {"device"}
     return all(current[key] == expected[key] for key in keys)
 
 

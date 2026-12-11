@@ -415,3 +415,44 @@ def test_purge_covers_all_configured_download_roots(tmp_path):
         recycle_payload(root, content, 17)
     result = purge_download_recycle(settings, now=datetime.now(UTC) + timedelta(days=8))
     assert result == {"purged": 3, "files_deleted": 3, "errors": []}
+
+
+def test_remounted_root_with_new_device_number_keeps_its_bin(downloads):
+    # FUSE (mergerfs), NFS and some USB disks get a new device number on every
+    # mount while the root inode stays the same.
+    root, content, settings = downloads
+    first = recycle_payload(root, content, 17)
+    marker_path = root / BIN_NAME / "owner.json"
+    marker = json.loads(marker_path.read_text())
+    marker_path.write_text(
+        json.dumps({**marker, "root_device": marker["root_device"] + 1})
+    )
+    journal, value = receipt(root, first)
+    value["fingerprint"]["device"] += 1
+    journal.write_text(json.dumps(value))
+    second_content = root / "Other.cbz"
+    second_content.write_bytes(b"second download")
+
+    second = recycle_payload(root, second_content, 18)
+
+    assert not second_content.exists()
+    assert json.loads(marker_path.read_text()) == marker
+    purged = purge_download_recycle(settings, now=due(root, second))
+    assert purged["errors"] == []
+    assert purged["purged"] == 2
+    assert not Path(first["path"]).exists()
+
+
+def test_bin_marker_for_another_root_inode_is_still_rejected(downloads):
+    root, content, _settings = downloads
+    recycle_payload(root, content, 17)
+    marker_path = root / BIN_NAME / "owner.json"
+    marker = json.loads(marker_path.read_text())
+    marker_path.write_text(
+        json.dumps({**marker, "root_inode": marker["root_inode"] + 1})
+    )
+    other = root / "Other.cbz"
+    other.write_bytes(b"second download")
+    with pytest.raises(DownloadRecycleConflict, match="ownership marker differs"):
+        recycle_payload(root, other, 18)
+    assert other.exists()
