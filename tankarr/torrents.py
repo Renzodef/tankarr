@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import os
+import re
 import shutil
-import uuid
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -184,13 +185,22 @@ class TorrentManager:
         )
 
     async def _finish_seeded(self) -> int:
-        """remove_when_seeded: drop imported torrents qBittorrent has paused
-        at its ratio/time limits. Nothing happens under the other actions."""
+        """remove_when_seeded: drop torrents qBittorrent has paused at its
+        ratio/time limits. Nothing happens under the other actions.
+
+        One loop visits both retained imports and refused downloads that are
+        kept seeding under this action: when qBittorrent reports either one
+        paused at its share limits, the client entry and its files go.
+        """
 
         if self.completed_action != "remove_when_seeded":
             return 0
         removed = 0
-        for job in self.database.iter_torrent_cleanup():
+        jobs = itertools.chain(
+            self.database.iter_torrent_cleanup(),
+            self.database.iter_refused_seeding_jobs(),
+        )
+        for job in jobs:
             if str(job.get("qbit_state") or "").casefold() == "removed":
                 continue
             if (job.get("language_evidence") or {}).get("translation_request"):
@@ -367,20 +377,76 @@ class TorrentManager:
         )
 
     async def _refuse_import(self, job, content, message, *, evidence=None):
+        """Fail the job with the refusal reason and apply the same
+        torrent_completed_action an imported torrent gets: seed leaves the
+        client entry and payload untouched for review, remove_after_import
+        removes both immediately, and remove_when_seeded keeps the torrent
+        seeding until _finish_seeded removes it at the share limits."""
         evidence = dict(
             evidence if evidence is not None else job.get("language_evidence") or {}
         )
-        evidence["payload_retirement_key"] = uuid.uuid4().hex
+        logger.warning(
+            "Torrent import refused for job %s (%s): %s",
+            job["id"],
+            redact_secrets(str(job.get("title") or "")),
+            redact_secrets(message),
+        )
+        action = self.completed_action
+        usenet = str(job.get("protocol") or "torrent") == "usenet"
+        if action == "remove_when_seeded" and not usenet and not self._is_direct(job):
+            # Keep the torrent seeding; the seeding sweep removes the client
+            # entry and deletes the files once the share limits pause it.
+            evidence["retain_until_seeded"] = True
+            return self.database.update_torrent_download(
+                job["id"],
+                status="failed",
+                progress=1,
+                content_path=content,
+                message=message,
+                qbit_state="seeding",
+                language_evidence=evidence,
+            )
         failed = self.database.update_torrent_download(
             job["id"],
             status="failed",
             progress=1,
             content_path=content,
             message=message,
-            qbit_state="recycle_pending",
             language_evidence=evidence,
         )
-        return await self._recycle_rejected_payload(failed)
+        if action == "seed":
+            # The payload stays in the download folder and the row stays
+            # visible for the operator's review.
+            return self.database.update_torrent_download(
+                job["id"], qbit_state="review_required"
+            )
+        # remove_after_import, plus remove_when_seeded for protocols the
+        # seeding sweep cannot watch: remove the client entry and delete the
+        # files now, exactly as the imported path does after import.
+        if self._is_direct(job):
+            self._discard_direct_files(failed)
+            return self.database.update_torrent_download(
+                job["id"], qbit_state="removed"
+            )
+        try:
+            return await self._remove_from_client(
+                failed,
+                "removed from SABnzbd" if usenet else "removed from qBittorrent",
+            )
+        except Exception as exc:  # noqa: BLE001 - the refusal stands either way
+            logger.warning(
+                "Refused job %s could not be removed from the client: %s",
+                job["id"],
+                redact_secrets(str(exc))[:300],
+            )
+            return self.database.update_torrent_download(
+                job["id"],
+                qbit_state="review_required",
+                message=(
+                    f"{message} · could not remove from the client: "
+                    f"{redact_secrets(str(exc))[:300]}"
+                ),
+            )
 
     async def sweep_orphans(self) -> dict[str, Any]:
         """Remove Tankarr's own torrents in its category that no job references.
@@ -820,6 +886,8 @@ class TorrentManager:
             checked = 0
             imported = 0
             # Apply the current per-file rules to unfinished legacy decisions.
+            # The recycle bin is only for these pre-existing recycle_pending
+            # rows: new refusals follow torrent_completed_action instead.
             if not getattr(self.settings, "restored_safe_mode", False):
                 for failed in self.database.list_torrent_downloads(
                     statuses=("failed",), limit=500
@@ -1305,6 +1373,100 @@ class TorrentManager:
             )
         return None
 
+    _HINT_RANGE = re.compile(r"\s*(\d+)\s*(?:[-~]\s*(\d+))?\s*")
+
+    @classmethod
+    def _expand_number_hint(cls, hint: str) -> list[str]:
+        """Range-aware expansion of a volume/chapter hint ("7", "1-2", "1,3")."""
+        numbers: list[str] = []
+        for part in str(hint or "").split(","):
+            match = cls._HINT_RANGE.fullmatch(part)
+            if not match:
+                continue
+            first = int(match.group(1))
+            last = int(match.group(2) or first)
+            if first < 1 or last < first or last - first > 200:
+                continue
+            numbers.extend(str(value) for value in range(first, last + 1))
+        return numbers
+
+    @staticmethod
+    def _slot_identity(language: object, volume: object, chapter: object) -> str | None:
+        """The library slot key for one volume/chapter, when it is well-formed."""
+        try:
+            return local_release_identity(language, volume, chapter)
+        except ValueError:
+            return None
+
+    def _covered_slot_identities(self, job: dict[str, Any]) -> set[str]:
+        """Slot identities a refused release covers.
+
+        Range-aware volume/chapter hints plus the assignments and skip
+        decisions recorded on the job and in its language evidence.
+        """
+        language = str(job.get("language") or "en")
+        slots: set[str] = set()
+        for number in self._expand_number_hint(str(job.get("volume_hint") or "")):
+            identity = self._slot_identity(language, number, None)
+            if identity is not None:
+                slots.add(identity)
+        for number in self._expand_number_hint(str(job.get("chapter_hint") or "")):
+            identity = self._slot_identity(language, None, number)
+            if identity is not None:
+                slots.add(identity)
+        evidence = job.get("language_evidence") or {}
+        mappings: list[Any] = list((job.get("assigned") or {}).values())
+        mappings.extend(evidence.get("skip_decisions") or [])
+        mappings.extend((evidence.get("import_decisions") or {}).get("skipped") or [])
+        for mapping in mappings:
+            if not isinstance(mapping, dict):
+                continue
+            identity = self._slot_identity(
+                language, mapping.get("volume"), mapping.get("chapter")
+            )
+            if identity is not None:
+                slots.add(identity)
+        return slots
+
+    def _mark_replaced_failed_jobs(self, imported_job: dict[str, Any]) -> None:
+        """After a successful import, a still-failed job of the same series
+        whose covered volume/chapter slots are all downloaded now is marked
+        "Replaced by {importing title}"; it stays visible as failed.
+        Partially covered packs keep their original message and stay
+        actionable."""
+        manga_id = str(imported_job.get("manga_id") or "")
+        if not manga_id:
+            return
+        try:
+            chapters = self.database.list_all_chapters(manga_id)
+        except KeyError:
+            return
+        downloaded: set[str] = set()
+        for chapter in chapters:
+            if not chapter.get("downloaded"):
+                continue
+            identity = self._slot_identity(
+                chapter.get("language"), chapter.get("volume"), chapter.get("chapter")
+            )
+            if identity is not None:
+                downloaded.add(identity)
+        title = str(imported_job.get("title") or "")
+        for failed in self.database.list_torrent_downloads(
+            manga_id=manga_id, statuses=("failed",), limit=500
+        ):
+            if failed["id"] == imported_job["id"]:
+                continue
+            slots = self._covered_slot_identities(failed)
+            if not slots or not slots.issubset(downloaded):
+                continue
+            self.database.update_torrent_download(
+                failed["id"],
+                message=redact_secrets(
+                    f"Replaced by {title} (every volume/chapter this release "
+                    "covers is already in the library)"
+                ),
+            )
+
     async def _import(
         self,
         job: dict[str, Any],
@@ -1439,6 +1601,8 @@ class TorrentManager:
             language_evidence=evidence,
             message=import_message,
         )
+        # Fully covered still-failed jobs of this series are now replaced.
+        self._mark_replaced_failed_jobs(updated)
         usenet = str(job.get("protocol") or "torrent") == "usenet"
         if self._is_direct(job):
             # The staging copy has done its job; the library holds the book.
