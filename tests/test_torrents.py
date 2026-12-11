@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import shutil
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ from tankarr.importer import (
     TorrentImportAmbiguous,
     infer_numbered_name,
 )
+from tankarr.internet_archive import PROTOCOL as DIRECT_PROTOCOL
 from tankarr.service import ExternalImportConflict, TankarrService
 from tankarr.torrent_utils import (
     release_number_hints,
@@ -212,6 +214,15 @@ class FakeQBitTorrent:
         return self.content
 
 
+class DeletingQBitTorrent(FakeQBitTorrent):
+    """Fake client that really deletes the payload when asked to."""
+
+    async def delete_torrent(self, info_hash, *, delete_files=True):
+        await super().delete_torrent(info_hash, delete_files=delete_files)
+        if delete_files and self.content.exists():
+            shutil.rmtree(self.content)
+
+
 class FakeMetadata:
     pass
 
@@ -389,15 +400,18 @@ async def test_add_new_discovers_prowlarr_then_binds_release_to_canonical_series
 
 
 @pytest.mark.asyncio
-async def test_rejected_language_recycles_payload_without_client_deletion(
+async def test_rejected_language_keeps_payload_and_client_entry_for_review(
     tmp_path: Path,
 ):
+    """Default completed action (seed): a refusal touches neither the client
+    entry nor the files; the failed row stays visible for review."""
     database = Database(tmp_path / "tankarr.sqlite3")
     database.initialize()
     seed(database)
     job = database.create_torrent_download("kamui", release())
     content = tmp_path / "download"
     content.mkdir()
+    (content / "v1.cbz").write_bytes(b"refused bytes")
     qbit = FakeQBitTorrent(content)
     qbit.current = {
         "hash": job["info_hash"],
@@ -420,11 +434,13 @@ async def test_rejected_language_recycles_payload_without_client_deletion(
     assert result == {"checked": 1, "imported": 0}
     assert reviewed["status"] == "failed"
     assert reviewed["progress"] == 1
+    assert reviewed["qbit_state"] == "review_required"
     assert reviewed["language_evidence"]["verdict"] == "review"
     assert reviewed["content_path"] == str(content)
-    assert not content.exists()
-    assert Path(reviewed["language_evidence"]["retired_payload"]).exists()
-    assert qbit.deleted == [(job["info_hash"], False)]
+    assert (content / "v1.cbz").read_bytes() == b"refused bytes"
+    assert "retired_payload" not in reviewed["language_evidence"]
+    assert qbit.deleted == []
+    assert not (tmp_path / ".tankarr-download-recycle").exists()
     assert await manager.poll_once() == {"checked": 0, "imported": 0}
 
 
@@ -1248,9 +1264,11 @@ async def test_a_selected_owned_book_is_skipped_before_importing_the_rest(
 
 
 @pytest.mark.asyncio
-async def test_wholly_conflicting_pack_is_recycled_after_importer_cannot_use_it(
+async def test_wholly_conflicting_pack_is_refused_and_kept_for_review(
     tmp_path: Path,
 ):
+    """Default completed action (seed): a pack the importer cannot use is
+    refused without touching the client entry or the payload files."""
     database = Database(tmp_path / "tankarr.sqlite3")
     database.initialize()
     seed(database)
@@ -1296,10 +1314,12 @@ async def test_wholly_conflicting_pack_is_recycled_after_importer_cannot_use_it(
     updated = await manager.import_now(job["id"])
 
     assert updated["status"] == "failed"
+    assert updated["qbit_state"] == "review_required"
     assert "No useful books" in updated["message"]
-    assert qbit.deleted == [(job["info_hash"], False)]
-    assert not content.exists()
-    assert Path(updated["language_evidence"]["retired_payload"]).is_dir()
+    assert qbit.deleted == []
+    assert content.exists()
+    assert "retired_payload" not in updated["language_evidence"]
+    assert not (tmp_path / ".tankarr-download-recycle").exists()
 
 
 @pytest.mark.asyncio
@@ -1893,24 +1913,28 @@ async def test_a_fresh_magnet_still_fetching_metadata_is_left_alone(tmp_path: Pa
 
 
 @pytest.mark.asyncio
-async def test_rejected_payload_on_a_read_only_mount_is_kept_for_review(
+async def test_legacy_recycle_pending_row_on_a_read_only_mount_is_kept_for_review(
     tmp_path: Path,
 ):
+    """The recycle bin only serves pre-existing recycle_pending rows: on a
+    read-only download mount such a legacy row is kept for review instead."""
     root = tmp_path / "downloads"
     root.mkdir()
     content = root / "download"
     content.mkdir()
+    (content / "v1.cbz").write_bytes(b"legacy bytes")
     database = Database(tmp_path / "tankarr.sqlite3")
     database.initialize()
     seed(database)
     job = database.create_torrent_download("kamui", release())
+    database.update_torrent_download(
+        job["id"],
+        status="failed",
+        qbit_state="recycle_pending",
+        content_path=content,
+        language_evidence={"payload_retirement_key": "b" * 32},
+    )
     qbit = FakeQBitTorrent(content)
-    qbit.current = {
-        "hash": job["info_hash"],
-        "category": "tankarr",
-        "state": "pausedUP",
-        "progress": 1,
-    }
     manager = TorrentManager(
         database,
         FakeService(root),
@@ -1930,6 +1954,106 @@ async def test_rejected_payload_on_a_read_only_mount_is_kept_for_review(
     assert retired["qbit_state"] == "review_required"
     assert retired["language_evidence"]["retired_payload"] == str(content)
     assert qbit.deleted == []
-    assert content.exists()
+    assert (content / "v1.cbz").read_bytes() == b"legacy bytes"
     # Nothing left to retry on the next poll.
     assert await manager.poll_once() == {"checked": 0, "imported": 0}
+
+
+def refusal_context(tmp_path: Path, action: str, protocol: str = "torrent"):
+    """A manager running with the given torrent_completed_action and one grab
+    whose payload is complete in the download folder (the download mount for
+    torrents and usenet, the staging directory for direct downloads)."""
+    database = Database(tmp_path / "tankarr.sqlite3")
+    database.initialize()
+    seed(database)
+    item = (
+        release()
+        if protocol == "torrent"
+        else {**release(info_hash="d" * 40), "protocol": protocol}
+    )
+    job = database.create_torrent_download("kamui", item)
+    if protocol != "torrent":
+        database.set_torrent_download_protocol(job["id"], protocol)
+        job = database.get_torrent_download(job["id"])
+    content = tmp_path / "download"
+    content.mkdir()
+    (content / "v1.cbz").write_bytes(b"refused bytes")
+    qbit = DeletingQBitTorrent(content)
+    qbit.current = {
+        "hash": job["info_hash"],
+        "category": "tankarr",
+        "state": "uploading",
+        "progress": 1,
+    }
+    service = FakeService(tmp_path)
+    service.settings.torrent_completed_action = action
+    sab = None
+    if protocol == "usenet":
+        service.settings.usenet_download_dir = tmp_path
+        job = database.update_torrent_download(job["id"], client_id="SABnzbd_nzo_1")
+        sab = FakeSAB(content)
+    elif protocol == DIRECT_PROTOCOL:
+        content = tmp_path / "data" / "direct-downloads" / str(job["id"])
+        content.mkdir(parents=True)
+        (content / "v1.cbz").write_bytes(b"refused bytes")
+    manager = TorrentManager(
+        database,
+        service,
+        SuccessfulImporter(),
+        FakeMetadata(),
+        FakeProwlarr(),
+        qbit,
+        sabnzbd=sab,
+    )
+    return database, manager, qbit, job, content
+
+
+@pytest.mark.asyncio
+async def test_refused_seed_keeps_client_entry_files_and_row_visible(tmp_path: Path):
+    database, manager, qbit, job, content = refusal_context(tmp_path, "seed")
+
+    refused = await manager._refuse_import(
+        job, content, "Import refused: language conflict"
+    )
+
+    assert refused["status"] == "failed"
+    assert refused["qbit_state"] == "review_required"
+    assert refused["progress"] == 1
+    assert "language conflict" in refused["message"]
+    assert refused["content_path"] == str(content)
+    assert qbit.deleted == []
+    assert (content / "v1.cbz").read_bytes() == b"refused bytes"
+    assert "retired_payload" not in refused["language_evidence"]
+    assert not (tmp_path / ".tankarr-download-recycle").exists()
+    visible = database.list_torrent_downloads(statuses=("failed",))
+    assert [row["id"] for row in visible] == [job["id"]]
+
+
+@pytest.mark.asyncio
+async def test_refused_remove_after_import_moves_the_payload_to_the_recycle_bin(
+    tmp_path: Path,
+):
+    """remove_after_import on a refused import detaches the client entry
+    without deleting files and retires the payload to the recycle bin,
+    where the retention days apply."""
+    database, manager, qbit, job, content = refusal_context(
+        tmp_path, "remove_after_import"
+    )
+
+    refused = await manager._refuse_import(
+        job, content, "Import refused: language conflict"
+    )
+
+    assert refused["status"] == "failed"
+    assert refused["qbit_state"] == "removed"
+    assert "language conflict" in refused["message"]
+    assert qbit.deleted == [(job["info_hash"], False)]
+    assert not content.exists()
+    recycle_bin = tmp_path / ".tankarr-download-recycle"
+    retired = Path(refused["language_evidence"]["retired_payload"])
+    assert retired.is_relative_to(recycle_bin)
+    assert (retired / "v1.cbz").read_bytes() == b"refused bytes"
+    assert any(entry.suffix == ".json" for entry in recycle_bin.iterdir())
+    row = database.get_torrent_download(job["id"])
+    assert row["qbit_state"] == "removed"
+    assert row["language_evidence"]["retired_payload"] == str(retired)

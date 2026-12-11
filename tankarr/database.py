@@ -9729,6 +9729,7 @@ class Database:
         limit: int = 200,
         before_id: int | None = None,
         exclude_removed: bool = False,
+        qbit_state: str | None = None,
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
         parameters: list[Any] = []
@@ -9737,6 +9738,9 @@ class Database:
             parameters.append(before_id)
         if exclude_removed:
             clauses.append("LOWER(COALESCE(torrent.qbit_state, '')) <> 'removed'")
+        if qbit_state is not None:
+            clauses.append("LOWER(COALESCE(torrent.qbit_state, '')) = LOWER(?)")
+            parameters.append(qbit_state)
         if manga_id is not None:
             clauses.append("torrent.manga_id=?")
             parameters.append(manga_id)
@@ -9770,6 +9774,10 @@ class Database:
         return int(row["n"] or 0)
 
     def iter_torrent_cleanup(self) -> Iterator[dict[str, Any]]:
+        yield from self._iter_imported_torrents()
+        yield from self._iter_refused_torrents()
+
+    def _iter_imported_torrents(self):
         """Walk retained imports in bounded pages, even while rows are removed."""
         before_id = None
         while batch := self.list_torrent_downloads(
@@ -9777,6 +9785,19 @@ class Database:
             limit=200,
             before_id=before_id,
             exclude_removed=True,
+        ):
+            yield from batch
+            before_id = int(batch[-1]["id"])
+
+    def _iter_refused_torrents(self) -> Iterator[dict[str, Any]]:
+        """Walk refused downloads kept seeding under remove_when_seeded, in
+        bounded pages."""
+        before_id = None
+        while batch := self.list_torrent_downloads(
+            statuses=("failed",),
+            limit=200,
+            before_id=before_id,
+            qbit_state="seeding",
         ):
             yield from batch
             before_id = int(batch[-1]["id"])
