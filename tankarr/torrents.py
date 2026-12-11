@@ -385,9 +385,8 @@ class TorrentManager:
         action = self.completed_action
         usenet = str(job.get("protocol") or "torrent") == "usenet"
         if action == "remove_when_seeded" and not usenet and not self._is_direct(job):
-            # Keep the torrent seeding; the seeding sweep removes the client
-            # entry and deletes the files once the share limits pause it.
-            evidence["retain_until_seeded"] = True
+            # Keep the torrent seeding; the seeding sweep removes the client entry
+            # and deletes the files once the share limits pause it.
             return self.database.update_torrent_download(
                 job["id"],
                 status="failed",

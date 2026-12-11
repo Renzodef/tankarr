@@ -9507,7 +9507,7 @@ class Database:
         limit: int = 200,
         before_id: int | None = None,
         exclude_removed: bool = False,
-        evidence_flag: str | None = None,
+        qbit_state: str | None = None,
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
         parameters: list[Any] = []
@@ -9516,13 +9516,9 @@ class Database:
             parameters.append(before_id)
         if exclude_removed:
             clauses.append("LOWER(COALESCE(torrent.qbit_state, '')) <> 'removed'")
-        if evidence_flag is not None:
-            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", evidence_flag):
-                raise ValueError(f"Invalid language evidence flag: {evidence_flag!r}")
-            clauses.append(
-                "COALESCE(json_extract(torrent.language_evidence_json, "
-                f"'$.{evidence_flag}'), 0) = 1"
-            )
+        if qbit_state is not None:
+            clauses.append("LOWER(COALESCE(torrent.qbit_state, '')) = LOWER(?)")
+            parameters.append(qbit_state)
         if manga_id is not None:
             clauses.append("torrent.manga_id=?")
             parameters.append(manga_id)
@@ -9573,14 +9569,13 @@ class Database:
 
     def _iter_refused_torrents(self) -> Iterator[dict[str, Any]]:
         """Walk refused downloads kept seeding under remove_when_seeded, in
-        bounded pages. The retention flag is filtered in SQL."""
+        bounded pages."""
         before_id = None
         while batch := self.list_torrent_downloads(
             statuses=("failed",),
             limit=200,
             before_id=before_id,
-            exclude_removed=True,
-            evidence_flag="retain_until_seeded",
+            qbit_state="seeding",
         ):
             yield from batch
             before_id = int(batch[-1]["id"])

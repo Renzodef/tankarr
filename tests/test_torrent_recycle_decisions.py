@@ -165,7 +165,6 @@ async def test_refusal_never_uses_the_recycle_bin(tmp_path, action):
     if action == "remove_when_seeded":
         assert qbit.deleted == []
         assert refused["qbit_state"] == "seeding"
-        assert refused["language_evidence"]["retain_until_seeded"] is True
         assert (content / "v1.cbz").read_bytes() == b"refused bytes"
     elif action == "remove_after_import":
         assert qbit.deleted == [(job["info_hash"], True)]
@@ -191,18 +190,16 @@ async def test_refused_seeding_jobs_are_queried_at_sql_level(tmp_path):
         plain["id"], status="failed", qbit_state="review_required"
     )
 
-    flagged = database.list_torrent_downloads(
+    seeding = database.list_torrent_downloads(
         statuses=("failed",),
         exclude_removed=True,
-        evidence_flag="retain_until_seeded",
+        qbit_state="seeding",
     )
 
-    assert [row["id"] for row in flagged] == [refused["id"]]
+    assert [row["id"] for row in seeding] == [refused["id"]]
     cleanup_ids = [row["id"] for row in database.iter_torrent_cleanup()]
     assert refused["id"] in cleanup_ids
     assert plain["id"] not in cleanup_ids
-    with pytest.raises(ValueError, match="Invalid language evidence flag"):
-        database.list_torrent_downloads(evidence_flag="x' OR 1=1 --")
 
 
 @pytest.mark.asyncio
