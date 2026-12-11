@@ -191,10 +191,16 @@ async def test_refused_seeding_jobs_are_queried_at_sql_level(tmp_path):
         plain["id"], status="failed", qbit_state="review_required"
     )
 
-    flagged = database.list_refused_seeding_jobs()
+    flagged = database.list_torrent_downloads(
+        statuses=("failed",),
+        exclude_removed=True,
+        evidence_flag="retain_until_seeded",
+    )
 
     assert [row["id"] for row in flagged] == [refused["id"]]
-    assert [row["id"] for row in database.iter_refused_seeding_jobs()] == [job["id"]]
+    assert [row["id"] for row in manager._iter_seeding_refusals()] == [job["id"]]
+    with pytest.raises(ValueError, match="Invalid language evidence flag"):
+        database.list_torrent_downloads(evidence_flag="x' OR 1=1 --")
 
 
 @pytest.mark.asyncio

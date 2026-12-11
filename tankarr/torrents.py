@@ -4,8 +4,8 @@ import asyncio
 import itertools
 import logging
 import os
-import re
 import shutil
+from collections.abc import Iterator
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -184,6 +184,20 @@ class TorrentManager:
             message=f"{job.get('message') or 'Imported'} · {note}",
         )
 
+    def _iter_seeding_refusals(self) -> Iterator[dict[str, Any]]:
+        """Walk refused downloads kept seeding under remove_when_seeded, in
+        bounded pages. The retention flag is filtered in SQL."""
+        before_id = None
+        while batch := self.database.list_torrent_downloads(
+            statuses=("failed",),
+            limit=200,
+            before_id=before_id,
+            exclude_removed=True,
+            evidence_flag="retain_until_seeded",
+        ):
+            yield from batch
+            before_id = int(batch[-1]["id"])
+
     async def _finish_seeded(self) -> int:
         """remove_when_seeded: drop torrents qBittorrent has paused at its
         ratio/time limits. Nothing happens under the other actions.
@@ -198,7 +212,7 @@ class TorrentManager:
         removed = 0
         jobs = itertools.chain(
             self.database.iter_torrent_cleanup(),
-            self.database.iter_refused_seeding_jobs(),
+            self._iter_seeding_refusals(),
         )
         for job in jobs:
             if str(job.get("qbit_state") or "").casefold() == "removed":
@@ -1373,100 +1387,6 @@ class TorrentManager:
             )
         return None
 
-    _HINT_RANGE = re.compile(r"\s*(\d+)\s*(?:[-~]\s*(\d+))?\s*")
-
-    @classmethod
-    def _expand_number_hint(cls, hint: str) -> list[str]:
-        """Range-aware expansion of a volume/chapter hint ("7", "1-2", "1,3")."""
-        numbers: list[str] = []
-        for part in str(hint or "").split(","):
-            match = cls._HINT_RANGE.fullmatch(part)
-            if not match:
-                continue
-            first = int(match.group(1))
-            last = int(match.group(2) or first)
-            if first < 1 or last < first or last - first > 200:
-                continue
-            numbers.extend(str(value) for value in range(first, last + 1))
-        return numbers
-
-    @staticmethod
-    def _slot_identity(language: object, volume: object, chapter: object) -> str | None:
-        """The library slot key for one volume/chapter, when it is well-formed."""
-        try:
-            return local_release_identity(language, volume, chapter)
-        except ValueError:
-            return None
-
-    def _covered_slot_identities(self, job: dict[str, Any]) -> set[str]:
-        """Slot identities a refused release covers.
-
-        Range-aware volume/chapter hints plus the assignments and skip
-        decisions recorded on the job and in its language evidence.
-        """
-        language = str(job.get("language") or "en")
-        slots: set[str] = set()
-        for number in self._expand_number_hint(str(job.get("volume_hint") or "")):
-            identity = self._slot_identity(language, number, None)
-            if identity is not None:
-                slots.add(identity)
-        for number in self._expand_number_hint(str(job.get("chapter_hint") or "")):
-            identity = self._slot_identity(language, None, number)
-            if identity is not None:
-                slots.add(identity)
-        evidence = job.get("language_evidence") or {}
-        mappings: list[Any] = list((job.get("assigned") or {}).values())
-        mappings.extend(evidence.get("skip_decisions") or [])
-        mappings.extend((evidence.get("import_decisions") or {}).get("skipped") or [])
-        for mapping in mappings:
-            if not isinstance(mapping, dict):
-                continue
-            identity = self._slot_identity(
-                language, mapping.get("volume"), mapping.get("chapter")
-            )
-            if identity is not None:
-                slots.add(identity)
-        return slots
-
-    def _mark_replaced_failed_jobs(self, imported_job: dict[str, Any]) -> None:
-        """After a successful import, a still-failed job of the same series
-        whose covered volume/chapter slots are all downloaded now is marked
-        "Replaced by {importing title}"; it stays visible as failed.
-        Partially covered packs keep their original message and stay
-        actionable."""
-        manga_id = str(imported_job.get("manga_id") or "")
-        if not manga_id:
-            return
-        try:
-            chapters = self.database.list_all_chapters(manga_id)
-        except KeyError:
-            return
-        downloaded: set[str] = set()
-        for chapter in chapters:
-            if not chapter.get("downloaded"):
-                continue
-            identity = self._slot_identity(
-                chapter.get("language"), chapter.get("volume"), chapter.get("chapter")
-            )
-            if identity is not None:
-                downloaded.add(identity)
-        title = str(imported_job.get("title") or "")
-        for failed in self.database.list_torrent_downloads(
-            manga_id=manga_id, statuses=("failed",), limit=500
-        ):
-            if failed["id"] == imported_job["id"]:
-                continue
-            slots = self._covered_slot_identities(failed)
-            if not slots or not slots.issubset(downloaded):
-                continue
-            self.database.update_torrent_download(
-                failed["id"],
-                message=redact_secrets(
-                    f"Replaced by {title} (every volume/chapter this release "
-                    "covers is already in the library)"
-                ),
-            )
-
     async def _import(
         self,
         job: dict[str, Any],
@@ -1601,8 +1521,6 @@ class TorrentManager:
             language_evidence=evidence,
             message=import_message,
         )
-        # Fully covered still-failed jobs of this series are now replaced.
-        self._mark_replaced_failed_jobs(updated)
         usenet = str(job.get("protocol") or "torrent") == "usenet"
         if self._is_direct(job):
             # The staging copy has done its job; the library holds the book.

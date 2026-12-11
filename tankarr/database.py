@@ -9507,6 +9507,7 @@ class Database:
         limit: int = 200,
         before_id: int | None = None,
         exclude_removed: bool = False,
+        evidence_flag: str | None = None,
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
         parameters: list[Any] = []
@@ -9515,6 +9516,13 @@ class Database:
             parameters.append(before_id)
         if exclude_removed:
             clauses.append("LOWER(COALESCE(torrent.qbit_state, '')) <> 'removed'")
+        if evidence_flag is not None:
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", evidence_flag):
+                raise ValueError(f"Invalid language evidence flag: {evidence_flag!r}")
+            clauses.append(
+                "COALESCE(json_extract(torrent.language_evidence_json, "
+                f"'$.{evidence_flag}'), 0) = 1"
+            )
         if manga_id is not None:
             clauses.append("torrent.manga_id=?")
             parameters.append(manga_id)
@@ -9556,42 +9564,6 @@ class Database:
             before_id=before_id,
             exclude_removed=True,
         ):
-            yield from batch
-            before_id = int(batch[-1]["id"])
-
-    def list_refused_seeding_jobs(
-        self, *, limit: int = 200, before_id: int | None = None
-    ) -> list[dict[str, Any]]:
-        """Failed rows kept seeding under remove_when_seeded.
-
-        The retention flag is filtered in SQL so the seeding sweep never has
-        to page every failed row and filter in Python.
-        """
-        clauses = [
-            "torrent.status='failed'",
-            "LOWER(COALESCE(torrent.qbit_state, '')) <> 'removed'",
-            "COALESCE(json_extract(torrent.language_evidence_json, "
-            "'$.retain_until_seeded'), 0) = 1",
-        ]
-        parameters: list[Any] = []
-        if before_id is not None:
-            clauses.append("torrent.id < ?")
-            parameters.append(before_id)
-        query = (
-            TORRENT_SELECT
-            + " WHERE "
-            + " AND ".join(clauses)
-            + " ORDER BY torrent.id DESC LIMIT ?"
-        )
-        parameters.append(max(1, min(int(limit), 500)))
-        with self.connect() as connection:
-            rows = connection.execute(query, parameters).fetchall()
-        return [self._decode_torrent_download(row) for row in rows]
-
-    def iter_refused_seeding_jobs(self) -> Iterator[dict[str, Any]]:
-        """Walk refused downloads awaiting seeding limits, in bounded pages."""
-        before_id = None
-        while batch := self.list_refused_seeding_jobs(limit=200, before_id=before_id):
             yield from batch
             before_id = int(batch[-1]["id"])
 
