@@ -214,6 +214,12 @@ def automatic_english_decision(
             "basis": "filename_language",
             "reason": "Release or file name declares another language",
         }
+    if audit.get("widened_sample") and audit.get("foreign_letter_count"):
+        return {
+            "verdict": "review",
+            "basis": "script_uncertain",
+            "reason": "Additional OCR samples contain non-Latin letters. Confirm the page language manually.",
+        }
     if audit.get("poor_english_signal"):
         return {
             "verdict": "review",
@@ -361,7 +367,7 @@ def _widen_inconclusive_sample(
     if not extra:
         return
     confirmed = 0
-    foreign = False
+    foreign_letters = 0
     with tempfile.TemporaryDirectory(prefix="tankarr-ocr-") as temporary:
         for number, index in enumerate(extra, start=1):
             prepared = Path(temporary) / f"widened-{number}.png"
@@ -372,15 +378,23 @@ def _widen_inconclusive_sample(
                 continue
             if text is None:
                 continue
-            if classify_english_text([text])["foreign_letter_count"]:
-                foreign = True
+            count = classify_english_text([text])["foreign_letter_count"]
+            if count:
+                foreign_letters += count
             elif _confirms_english_alone(text):
                 confirmed += 1
     evidence["widened_sample"] = {
         "sampled_pages": len(extra),
         "confirmed_pages": confirmed,
     }
-    if foreign or confirmed < 2:
+    if foreign_letters:
+        # Keep contradictory evidence visible to both the metadata fallback
+        # and the release-level corroboration check.
+        evidence["foreign_letter_count"] = foreign_letters
+        evidence["script_review_required"] = True
+        evidence["reason"] = "Additional OCR samples contain non-Latin letters"
+        return
+    if confirmed < 2:
         return
     evidence["initial_sample"] = {
         key: evidence.get(key)

@@ -403,3 +403,23 @@ def test_a_book_whose_first_samples_confirm_reads_no_extra_pages(tmp_path, monke
 
     assert evidence["verdict"] == "confirmed"
     assert "widened_sample" not in evidence
+
+
+def test_foreign_letters_after_silent_pages_prevent_metadata_fallback(
+    tmp_path, monkeypatch
+):
+    evidence, decision = _audit_book(
+        tmp_path, monkeypatch, {6: ENGLISH, 8: ENGLISH, 11: "Привет мир это"}
+    )
+    assert decision["verdict"] == "review"
+    assert evidence["foreign_letter_count"] > 0
+
+
+def test_foreign_letters_on_extra_page_prevent_pack_confirmation(tmp_path, monkeypatch):
+    evidence, decision = _audit_book(
+        tmp_path, monkeypatch, {3: SFX, 6: ENGLISH, 8: ENGLISH, 13: "Привет мир это"}
+    )
+    other = {"automatic_decision": {"verdict": "confirmed", "basis": "ocr"}}
+    pack = [other] * 4 + [{**evidence, "automatic_decision": decision}]
+    checked = language_audit.corroborate_release_language(pack)
+    assert checked[-1]["automatic_decision"]["verdict"] == "review"
