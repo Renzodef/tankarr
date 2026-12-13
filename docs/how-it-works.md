@@ -453,7 +453,10 @@ When Tankarr writes ComicInfo, it includes available writer, penciller, inker,
 colorist, letterer, cover artist, editor and translator credits. Volumes and
 comic issues use their own credits when supplied. Manga chapters use series
 credits so a volume cover artist is not attributed to every chapter.
-The same name appears once per role. This does not trigger a library rewrite.
+Each name appears once per role. Upgrading does not start a bulk rewrite.
+On the next metadata refresh, Tankarr rewrites a book's CBZ if its generated
+`ComicInfo.xml` changes. For example, a local import may initially list only
+the writer and gain a penciller credit after the first catalogue match.
 
 **System → Organize Library** brings existing files into this layout.
 
