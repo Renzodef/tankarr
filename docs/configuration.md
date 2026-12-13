@@ -244,7 +244,11 @@ seeder checks still apply. The defaults leave selection unchanged.
 Use comma-separated literal words or phrases, up to 2,000 characters per
 setting. Matching ignores case and requires a boundary on both sides.
 Spaces, punctuation and underscores count as boundaries. For example, `raw`
-matches `[RAW]` but not `drawing`. Regular expressions are not evaluated.
+matches `[RAW]` but not `drawing`. List each spelling and inflection you want
+to match. For example, `Color` alone misses `Colored` and `Colour`. To block all
+three, use `Color,Colored,Colour`. This also excludes titles such as
+`Colour Pages Restored`, even for a black-and-white edition. Regular expressions
+are not evaluated.
 
 ```dotenv
 TANKARR_PROWLARR_PREFERRED_TERMS=Digital,Group A
