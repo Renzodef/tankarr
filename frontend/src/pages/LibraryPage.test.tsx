@@ -111,3 +111,24 @@ it("remembers the chosen category and drops one the library no longer has", () =
   expect((screen.getByRole("combobox", { name: "Filter library by category" }) as HTMLSelectElement).value).toBe("");
   expect(window.localStorage.getItem("tankarr.library.category.v1")).toBeNull();
 });
+
+it("sorts recent arrivals first, keeps unknown dates last and remembers the direction", () => {
+  rows[0].last_library_update = "2026-03-02T10:00:00Z";
+  rows[2].last_library_update = "2026-03-03T10:00:00Z";
+  try {
+    const { unmount } = renderPage();
+    const select = screen.getByRole("option", { name: "Sort: Last updated" }).closest("select")!;
+    fireEvent.change(select, { target: { value: "updated" } });
+    expect(titles()).toEqual(["Gamma story", "Alpha story", "Beta story"]);
+    expect(screen.getByText("Date unavailable")).toBeTruthy();
+    expect(document.querySelector("time")?.dateTime).toBe(rows[2].last_library_update);
+    fireEvent.click(screen.getByRole("button", { name: "Sort ascending" }));
+    expect(titles()).toEqual(["Alpha story", "Gamma story", "Beta story"]);
+    unmount();
+    renderPage();
+    expect(titles()).toEqual(["Alpha story", "Gamma story", "Beta story"]);
+  } finally {
+    delete rows[0].last_library_update;
+    delete rows[2].last_library_update;
+  }
+});

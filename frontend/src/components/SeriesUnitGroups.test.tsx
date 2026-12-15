@@ -313,3 +313,11 @@ it("offers a volume cover choice and shows the current poster", () => {
   fireEvent.click(screen.getByRole("button", { name: "Choose cover for book 4" }));
   expect(choose).toHaveBeenCalledOnce();
 });
+
+it("shows the selected volume file's acquisition date and marks reconstructed times", () => {
+  const file = { id: "owned-book", title: "Book", provider: "local", source_name: null, language: "en", pages: 34,
+    library_path: "book.cbz", library_added_at: "2026-01-02T10:00:00Z", library_added_estimated: true };
+  view(data([book("1", [], { owned: true, open_release_id: file.id, files: [{ ...file, id: "other", library_added_at: null }, file] })]));
+  const time = screen.getByText(/Added .*\(estimated\)/);
+  expect(time.getAttribute("datetime")).toBe(file.library_added_at);
+});

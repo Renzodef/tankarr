@@ -1,4 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
+import { LibraryDate } from "./LibraryDate";
 import { Cover, Icon, StatusPill } from "../components";
 import type { ReaderLink, SeriesBookGroup, SeriesUnitChapter, SeriesUnits, VolumeMonitorState } from "../types";
 import { msg, t, tn } from "../i18n";
@@ -86,6 +87,7 @@ function BookRow({ book, chapters, filter, order, ...actions }: GroupActions & {
     || book.chapters.some((chapter) => chapter.releases.some((release) => release.id === bookmark.chapter_id))
   );
   const coverUrl = actions.bookCoverUrl?.(book) ?? null;
+  const file = book.files.find((item) => item.id === book.open_release_id) ?? book.files[0];
   const bookDetails = book.pages ? tn(book.pages, "{count} page", "{count} pages") : t("On disk");
   const description = book.owned
     ? bookDetails
@@ -111,9 +113,10 @@ function BookRow({ book, chapters, filter, order, ...actions }: GroupActions & {
         {containsBookmark ? <a className="bookmark-location" href={bookmark.url} target="_blank" rel="noreferrer">
           <Icon name="bookmark" size={14} /> {t("{label} · page {page} · Continue", { label: bookmark.label, page: bookmark.page_index + 1 })}
         </a> : null}
-        <span className="book-row-text muted small" title={description}>
-          {description}
-        </span>
+        <div className="book-row-details">
+          <span className="book-row-text muted small" title={description}>{description}</span>
+          {file ? <LibraryDate value={file.library_added_at} estimated={file.library_added_estimated} /> : null}
+        </div>
       </div>
       <div className="book-row-actions">
         {primary}

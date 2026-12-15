@@ -1615,6 +1615,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         "version",
         "monitored",
         "downloaded",
+        "library_added_at",
+        "library_added_estimated",
         "library_path",
         "queue_job_id",
         "queue_status",

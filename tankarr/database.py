@@ -1011,7 +1011,7 @@ def clean_release_title(value: object) -> str:
 
 # Increment whenever initialize adds or changes a schema migration. The marker is
 # committed only after initialization succeeds; upgrades are backed up beforehand.
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 
 class Database:
@@ -1568,6 +1568,59 @@ class Database:
                     "WHERE future_monitoring_reason=?",
                     ("No download source linked yet", previous),
                 )
+            self._ensure_column(
+                connection, "chapter_release", "library_added_at", "TEXT"
+            )
+            self._ensure_column(
+                connection,
+                "chapter_release",
+                "library_added_estimated",
+                "INTEGER NOT NULL DEFAULT 0",
+            )
+            if previous_version < 15:
+                providers = sorted(
+                    EXTERNAL_IMPORT_PROVIDERS | {"local", ADOPTED_PROVIDER}
+                )
+                placeholders = ",".join("?" for _ in providers)
+                connection.execute(
+                    f"""
+                    UPDATE chapter_release AS c
+                    SET library_added_at = CASE
+                        WHEN provider IN ({placeholders}) THEN first_seen_at
+                        ELSE (SELECT MIN(j.updated_at) FROM download_job j
+                              WHERE j.chapter_id=c.id AND j.manga_id=c.manga_id
+                                AND j.status='completed')
+                        END
+                    WHERE downloaded=1 AND library_added_at IS NULL
+                    """,
+                    providers,
+                )
+                connection.execute(
+                    f"""UPDATE chapter_release SET library_added_estimated=1
+                        WHERE downloaded=1 AND library_added_at IS NOT NULL
+                        AND provider NOT IN ({placeholders})""",
+                    providers,
+                )
+            connection.execute(
+                """CREATE TRIGGER IF NOT EXISTS chapter_library_insert
+                   AFTER INSERT ON chapter_release
+                   WHEN NEW.downloaded=1 AND NEW.library_added_at IS NULL
+                   BEGIN
+                     UPDATE chapter_release SET library_added_at=NEW.first_seen_at
+                     WHERE id=NEW.id;
+                   END"""
+            )
+            connection.execute(
+                """CREATE TRIGGER IF NOT EXISTS chapter_library_transition
+                   AFTER UPDATE OF downloaded ON chapter_release
+                   WHEN OLD.downloaded <> NEW.downloaded
+                   BEGIN
+                     UPDATE chapter_release
+                     SET library_added_at=CASE WHEN NEW.downloaded=1 THEN NEW.updated_at END,
+                         library_added_estimated=0
+                     WHERE id=NEW.id;
+                   END"""
+            )
             install_revision_triggers(connection)
             install_status_revision_triggers(connection)
             if previous_version < SCHEMA_VERSION:
@@ -1822,6 +1875,9 @@ class Database:
                        COUNT(DISTINCT CASE WHEN c.downloaded = 1 THEN
                            COALESCE(c.volume, '') || ':' || COALESCE(c.chapter, c.id)
                        END) AS downloaded_count,
+                       MAX(CASE WHEN c.downloaded=1 THEN c.library_added_at END) AS last_library_update,
+                       MAX(CASE WHEN c.downloaded=1 AND c.library_added_estimated=1
+                           THEN c.library_added_at END) AS last_estimated_arrival,
                        COUNT(DISTINCT CASE
                            WHEN NULLIF(trim(c.chapter), '') IS NOT NULL THEN
                                COALESCE(c.volume, '') || ':' || c.chapter
@@ -2117,6 +2173,9 @@ class Database:
                        COUNT(DISTINCT CASE WHEN c.downloaded = 1 THEN
                            COALESCE(c.volume, '') || ':' || COALESCE(c.chapter, c.id)
                        END) AS downloaded_count,
+                       MAX(CASE WHEN c.downloaded=1 THEN c.library_added_at END) AS last_library_update,
+                       MAX(CASE WHEN c.downloaded=1 AND c.library_added_estimated=1
+                           THEN c.library_added_at END) AS last_estimated_arrival,
                        COUNT(DISTINCT CASE
                            WHEN NULLIF(trim(c.chapter), '') IS NOT NULL THEN
                                COALESCE(c.volume, '') || ':' || c.chapter
@@ -10387,6 +10446,11 @@ class Database:
     @staticmethod
     def _decode_manga(row: sqlite3.Row) -> dict[str, Any]:
         result = dict(row)
+        if "last_estimated_arrival" in result:
+            estimate = result.pop("last_estimated_arrival")
+            result["last_library_update_estimated"] = bool(
+                estimate and estimate == result["last_library_update"]
+            )
         result["manual_metadata"] = json.loads(
             result.pop("manual_metadata_json", None) or "null"
         )
@@ -10749,6 +10813,7 @@ class Database:
         ):
             canonical = None
         result["chapter"] = canonical
+        result["library_added_estimated"] = bool(result.get("library_added_estimated"))
         result["downloaded"] = bool(result["downloaded"])
         result["monitored"] = bool(result.get("monitored", 1))
         return result

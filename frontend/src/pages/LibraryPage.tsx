@@ -1,6 +1,7 @@
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { useLibrary } from "../useLibrary";
+import { LibraryDate } from "../components/LibraryDate";
 import { LoadError } from "../components/LoadError";
 import {
   Cover,
@@ -30,7 +31,7 @@ import {
   type SeriesCategory,
 } from "../seriesCategory";
 
-type SortKey = "title" | "author" | "year" | "added";
+type SortKey = "title" | "author" | "year" | "added" | "updated";
 type SortDirection = "asc" | "desc";
 type LibrarySortState = { key: SortKey; direction: SortDirection };
 type PublicationFilter = "all" | "continuing" | "hiatus" | "ended" | "unknown";
@@ -44,7 +45,7 @@ const LIBRARY_SORT_STORAGE_KEY = "tankarr.library.sort.v1";
 const LIBRARY_FILTER_STORAGE_KEY = "tankarr.library.filters.v1";
 const DEFAULT_LIBRARY_SORT: LibrarySortState = { key: "title", direction: "asc" };
 const DEFAULT_LIBRARY_FILTERS: LibraryFilterState = { publication: "all", availability: "all" };
-const SORT_KEYS = new Set<SortKey>(["title", "author", "year", "added"]);
+const SORT_KEYS = new Set<SortKey>(["title", "author", "year", "added", "updated"]);
 const PUBLICATION_FILTERS = new Set<PublicationFilter>(["all", "continuing", "hiatus", "ended", "unknown"]);
 const AVAILABILITY_FILTERS = new Set<AvailabilityFilter>([
   "all",
@@ -130,6 +131,7 @@ export default function LibraryPage() {
     author: primaryAuthor(manga),
     year: workYears(manga).sort,
     added: Date.parse(manga.created_at),
+    updated: Date.parse(manga.last_library_update ?? ""),
     publication: publicationStatus(manga).key,
     availability: libraryStatus(manga).key,
     language: manga.preferred_language || "",
@@ -214,8 +216,11 @@ export default function LibraryPage() {
         if (!leftAuthor && rightAuthor) return 1;
         if (leftAuthor && !rightAuthor) return -1;
         comparison = titleCollator.compare(leftAuthor, rightAuthor);
-      } else if (sort === "added") {
-        comparison = left.added - right.added;
+      } else if (sort === "added" || sort === "updated") {
+        const a = left[sort];
+        const b = right[sort];
+        if (Number.isFinite(a) !== Number.isFinite(b)) return Number.isFinite(a) ? -1 : 1;
+        comparison = a - b;
       } else if (sort === "year") {
         const leftYear = left.year;
         const rightYear = right.year;
@@ -368,17 +373,19 @@ export default function LibraryPage() {
           <select
             className="input"
             value={sort}
-            onChange={(event) =>
+            onChange={(event) => {
+              const key = event.currentTarget.value as SortKey;
               setLibrarySort((current) => ({
-                ...current,
-                key: event.target.value as SortKey,
-              }))
-            }
+                key,
+                direction: key === "updated" ? "desc" : current.direction,
+              }));
+            }}
           >
             <option value="title">{t("Sort: Title")}</option>
             <option value="author">{t("Sort: Author")}</option>
             <option value="year">{t("Sort: Year")}</option>
             <option value="added">{t("Sort: Date Added")}</option>
+            <option value="updated">{t("Sort: Last updated")}</option>
           </select>
           <button
             type="button"
@@ -486,6 +493,9 @@ export default function LibraryPage() {
                     <span className="poster-year" title={years.title ?? undefined}>{years.label}</span>
                   ) : null}
                 </div>
+                {sort === "updated" ? (
+                  <LibraryDate value={manga.last_library_update} estimated={manga.last_library_update_estimated} updated />
+                ) : sort === "added" ? <LibraryDate value={manga.created_at} /> : null}
                 <div className="poster-statuses">
                   <StatusPill kind={publication.kind} title={publication.title}>
                     {publication.label}

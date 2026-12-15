@@ -4900,7 +4900,18 @@ select.input option {
   white-space: nowrap;
 }
 
+.book-row-details {
+  min-width: 0;
+}
+
+.library-date {
+  display: block;
+  white-space: normal;
+  font-variant-numeric: tabular-nums;
+}
+
 .book-row-text {
+  display: block;
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;

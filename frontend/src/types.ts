@@ -370,7 +370,12 @@ export type MetadataRefreshResult = {
   };
 };
 
-export type Chapter = {
+export type LibraryArrival = {
+  library_added_at?: string | null;
+  library_added_estimated?: boolean;
+};
+
+export type Chapter = LibraryArrival & {
   selection?: { selected: boolean; reasons: string[]; source_class: string; source_priority: number; next_retry_at: number | null };
   /** "volume" for a whole book listed among the releases, else a chapter. */
   release_unit?: string | null;
@@ -606,6 +611,8 @@ export type AuthorCredit = {
 };
 
 export type Manga = MangaSummary & {
+  last_library_update?: string | null;
+  last_library_update_estimated?: boolean;
   preferred_source_key?: string | null;
   created_at: string;
   monitor_mode: MonitorMode;
@@ -1719,7 +1726,7 @@ export type TorrentContents = {
   skipped: { path?: string; reason?: string }[];
 };
 
-export type SeriesUnitFile = { id: string; title: string; provider: string; source_name: string | null; language: string; pages: number | null; library_path: string | null };
+export type SeriesUnitFile = LibraryArrival & { id: string; title: string; provider: string; source_name: string | null; language: string; pages: number | null; library_path: string | null };
 export type SeriesUnitChapter = ChapterSlot & { files: SeriesUnitFile[]; open_release_id: string | null; pages: number | null; missing: boolean; content_verdict?: "inside" | "outside" | "ambiguous" };
 export type SeriesBookGroup = {
   key: string; volume: string; expected: boolean; owned: boolean; monitored: boolean; ignored: boolean;

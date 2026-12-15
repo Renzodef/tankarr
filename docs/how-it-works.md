@@ -458,6 +458,25 @@ measures the chapters already in the library and replaces the unreadable ones
 when another source has them. When no other source has the chapter, the file is
 kept: a verdict alone never deletes anything.
 
+## Library dates
+
+**Sort: Date Added** uses the creation date of the series. **Sort: Last updated**
+starts with the most recent chapter or book added to each series in its selected
+language. Reverse the direction to see the oldest updates first. Series without
+a known arrival stay at the end in both directions.
+
+The chapter and book rows show when the file entered the library. Catalogue
+refreshes, renames and edits to metadata keep the original date. Removing a
+file removes its date from the calculation. A new download after removal gets
+a new date.
+
+Earlier versions recorded the first appearance of imported files. For downloads
+that were listed before acquisition, the migration uses the earliest completed
+job's timestamp as an estimate. Moving a file could have changed that timestamp.
+If there is no record, the date stays unknown. The API exposes
+`library_added_at` on releases, `last_library_update` on series and the
+corresponding `library_added_estimated` and `last_library_update_estimated` flags.
+
 ## Safe library management
 
 ### Naming and portable metadata

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "../api";
+import { LibraryDate } from "../components/LibraryDate";
 import { LoadError } from "../components/LoadError";
 import ChapterRecoveryDialog from "../components/ChapterRecoveryDialog";
 import ChapterMapEditor from "../components/ChapterMapEditor";
@@ -2029,6 +2030,7 @@ function ChapterRows({
           {downloaded?.pages && downloaded.pages > 0 ? (
             <span className="muted small chapter-subtitle"> · {tn(downloaded.pages, "{count} page", "{count} pages")}</span>
           ) : null}
+          {downloaded ? <LibraryDate value={downloaded.library_added_at} estimated={downloaded.library_added_estimated} /> : null}
         </td>
         <td className="col-status">{status}
           {bookmark && chapter.releases.some((release) => release.id === bookmark.chapter_id) ? (
