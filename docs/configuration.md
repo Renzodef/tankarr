@@ -447,6 +447,7 @@ scanned and up to date.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `TANKARR_READER_AUTO_INDEX` | `false` | Settings → Reader → Automatic chapter indexing. Process existing and new CBZ volumes locally, one at a time. Use assembly records and embedded chapter bookmarks before local English or Italian OCR. Turning this off stops the queue and keeps saved indexes. When Tankarr rewrites only ComicInfo.xml, it preserves confirmed navigation and single-volume decisions if the original archive digest and page count match. External file changes still need verification. |
+| `TANKARR_READER_PAGE_OCR` | `true` | Settings → Reader → Read every page of unresolved volumes. Requires automatic indexing and the `ocr` extra, which the container includes. See [reading every page](#reading-every-page). |
 | `TANKARR_READER_INDEX_WORKERS` | `false` | Settings → Reader → External chapter review workers. Allow trusted workers to propose chapters for unresolved volumes. Requires automatic indexing. See [running workers](#running-chapter-review-workers). |
 | `TANKARR_READER_CONFIRM_OCR` | `false` | Settings → Reader → Publish confirmed OCR matches. Requires automatic indexing and external review workers. See [running workers](#running-chapter-review-workers). |
 | `TANKARR_READER_VISION_URL` | empty | Settings → Reader → Local vision model server. Root address of an Ollama server on the local network, for example `http://192.0.2.10:11434`. Requires automatic indexing. Pages of unresolved volumes are sent only to this address. See [local vision model](#local-vision-model). |
@@ -626,8 +627,17 @@ Volume ranges use the first and last numbered chapters when available. Named
 sections such as a prologue or an afterword remain available in the index.
 The reader accepts OCR results automatically only when sequential entries from
 a contents page agree with the corresponding chapter headings. Unconfirmed
-proposals stay out of navigation until reviewed. Books with no chapters can
-be marked as such. Local results are stored in `reader-scans.json` in the
+proposals stay out of navigation until reviewed.
+
+One-shots, prose books and other volumes without chapters can be marked with
+**No chapters** in Edit index. They then count as complete. The series and
+metadata audits list the remaining books under `missing_chapter_index` and skip
+the marked ones. To leave a book out of every indexing pass for another reason,
+send `{"revision": "…", "sections": [], "excluded": true}` to
+`PUT /api/reader/books/{release_id}/index`. Both marks follow the file when only
+its ComicInfo metadata changes.
+
+Local results are stored in `reader-scans.json` in the
 data directory. The container includes Tesseract. Without it, non-container
 installations still use embedded metadata and manual review.
 
@@ -637,6 +647,28 @@ Each object identifies an exact `release_id` and full `sha256` for the
 alternate. Both copies must be owned in the same series and language.
 Changing either file invalidates the association. The alternate remains
 accessible directly. This does not alter acquisition or bookmarks.
+
+### Reading every page
+
+When the contents page does not settle a volume, Tankarr reads the printed text of
+all its pages with [RapidOCR](https://github.com/RapidAI/RapidOCR) and weighs three
+independent hints for every chapter: the heading on the page, the closing note of
+the previous chapter and the page number in the printed contents. Neighbouring
+volumes and the known chapter lists narrow down the expected numbers.
+
+An index is published only when the hints agree on every opening. A partial
+result becomes a suggestion in Chapter index. Each file revision is read once.
+Pages stay on the machine and the models are part of the package.
+
+The reading runs on one processor core at the lowest priority, one volume at a
+time, and uses up to 750 MB of memory while it works. If a container runs out of
+memory the reader stops, not the server. A Raspberry Pi 5 needs
+roughly 25 minutes for 200 pages, a recent desktop about 5. To use faster
+machines instead, run a worker with `--page-text`: Tankarr waits while one is
+active and starts again 15 minutes after the last request.
+
+The container includes the reader. For other installations use
+`pip install 'tankarr[ocr]'`.
 
 ### Running chapter review workers
 
@@ -664,6 +696,19 @@ The worker sends a resized grayscale page to the local Ollama chat endpoint
 on port 11434. It uses [image input](https://docs.ollama.com/capabilities/vision)
 and a [structured response](https://docs.ollama.com/capabilities/structured-outputs).
 No account with an AI assistant is required.
+
+To read whole volumes for the server, add `--page-text`. The worker returns the
+printed text and the server works out the index as described in
+[reading every page](#reading-every-page). `--processes` sets how many pages are
+read at once, each on one core and up to 750 MB of memory:
+
+```sh
+python -m tankarr.index_worker --server https://nas.local --key-file /run/secrets/reader-key --page-text --processes 4
+```
+
+Add `--drain` to start the worker from a scheduler: it exits when no volume is
+waiting. Start it more often than every 15 minutes, otherwise the server goes back
+to reading by itself between two runs.
 
 For a persistent OCR process use [the worker Compose example](https://github.com/Renzodef/tankarr/blob/main/contrib/reader-worker/compose.yaml).
 For a single job add `--once` to the Python command. Each process takes one
