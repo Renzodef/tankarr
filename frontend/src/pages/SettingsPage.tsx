@@ -720,7 +720,7 @@ const SECTIONS: SectionDef[] = [
       {
         key: "reader_page_ocr",
         label: msg("Read every page of unresolved volumes"),
-        hint: msg("When the contents page is not enough, read the printed text of the whole volume in the background and publish the index only if all hints agree. Uses one processor core. Waits while a page text worker is active."),
+        hint: msg("When the contents page is not enough, read the printed text of the whole volume in the background and propose an index to confirm in the Reader. Uses one processor core. Waits while a page text worker is active."),
         kind: "boolean",
         visibleWhen: { key: "reader_auto_index", equals: "true" },
       },
@@ -733,9 +733,9 @@ const SECTIONS: SectionDef[] = [
       {
         key: "reader_confirm_ocr",
         label: msg("Publish confirmed OCR matches"),
-        hint: msg("With automatic indexing and trusted workers enabled, publish a single missing heading only when a full OCR pass confirms every chapter and page. AI results still require review."),
+        hint: msg("Publish an index without asking when the printed text of the whole volume confirms every chapter and page. Off keeps it as a proposal in the Reader. AI results still require review."),
         kind: "boolean",
-        visibleWhen: { key: "reader_index_workers", equals: "true" },
+        visibleWhen: { key: "reader_auto_index", equals: "true" },
       },
       {
         key: "reader_vision_url",

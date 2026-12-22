@@ -224,11 +224,13 @@ def long_review(app, db, client, count=100):
     return digest
 
 
-def test_worker_text_is_published_once(tmp_path):
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_worker_text_is_published_only_when_allowed(tmp_path, confirmed):
     app, db = seed_reader(tmp_path)
     with TestClient(app) as client:
         wait_for_library(client)
         digest = long_review(app, db, client)
+        app.state.settings.reader_confirm_ocr = confirmed
         job = client.post(ROOT + "/claim", json={"engine": "text"}).json()
         assert (job["id"], job["pages"]) == ("book-1", 100)
         assert app.state.reader_workers.holds(digest)
@@ -237,9 +239,10 @@ def test_worker_text_is_published_once(tmp_path):
         assert bad.status_code == 422
         text = {"pages": volume(100, {**FOUR, **HEADINGS}), "enlarged": {}}
         done = client.post(ROOT + "/proposal", json={**job, **text})
-        assert done.json() == {"review": False, "suggested": False}
+        assert done.json() == {"review": not confirmed, "suggested": not confirmed}
         entry = indexes(app.state.settings.data_dir)[digest]
-        assert (entry["source"], entry["sections"]) == ("ocr", OPENINGS)
+        found = ("ocr", "sections") if confirmed else ("review", "suggested")
+        assert (entry["source"], entry[found[1]]) == (found[0], OPENINGS)
         assert client.post(ROOT + "/claim", json={"engine": "text"}).json() is None
 
 

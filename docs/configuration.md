@@ -449,7 +449,7 @@ scanned and up to date.
 | `TANKARR_READER_AUTO_INDEX` | `false` | Settings → Reader → Automatic chapter indexing. Process existing and new CBZ volumes locally, one at a time. Use assembly records and embedded chapter bookmarks before local English or Italian OCR. Turning this off stops the queue and keeps saved indexes. When Tankarr rewrites only ComicInfo.xml, it preserves confirmed navigation and single-volume decisions if the original archive digest and page count match. External file changes still need verification. |
 | `TANKARR_READER_PAGE_OCR` | `true` | Settings → Reader → Read every page of unresolved volumes. Requires automatic indexing and the `ocr` extra, which the container includes. See [reading every page](#reading-every-page). |
 | `TANKARR_READER_INDEX_WORKERS` | `false` | Settings → Reader → External chapter review workers. Allow trusted workers to propose chapters for unresolved volumes. Requires automatic indexing. See [running workers](#running-chapter-review-workers). |
-| `TANKARR_READER_CONFIRM_OCR` | `false` | Settings → Reader → Publish confirmed OCR matches. Requires automatic indexing and external review workers. See [running workers](#running-chapter-review-workers). |
+| `TANKARR_READER_CONFIRM_OCR` | `false` | Settings → Reader → Publish confirmed OCR matches. Requires automatic indexing. Applies to [reading every page](#reading-every-page) and to [external workers](#running-chapter-review-workers). |
 | `TANKARR_READER_VISION_URL` | empty | Settings → Reader → Local vision model server. Root address of an Ollama server on the local network, for example `http://192.0.2.10:11434`. Requires automatic indexing. Pages of unresolved volumes are sent only to this address. See [local vision model](#local-vision-model). |
 | `TANKARR_READER_VISION_MODEL` | `qwen3-vl:4b-instruct` | Settings → Reader → Vision model. Name of a vision model installed on that server. Hosted (`cloud`) variants are rejected. |
 | `TANKARR_READER_CONFIRM_VISION` | `false` | Settings → Reader → Publish indexes confirmed by the vision model. See [local vision model](#local-vision-model) for the conditions. |
@@ -656,8 +656,9 @@ independent hints for every chapter: the heading on the page, the closing note o
 the previous chapter and the page number in the printed contents. Neighbouring
 volumes and the known chapter lists narrow down the expected numbers.
 
-An index is published only when the hints agree on every opening. A partial
-result becomes a suggestion in Chapter index. Each file revision is read once.
+The result is a suggestion to confirm in Chapter index. Turn on **Publish confirmed
+OCR matches** to publish it directly when the hints agree on every opening; partial
+results always stay suggestions. Each file revision is read once.
 Pages stay on the machine and the models are part of the package.
 
 The reading runs on one processor core at the lowest priority, one volume at a
@@ -726,8 +727,9 @@ no proposals, a vision worker may try that volume once. Completed
 proposals persist per file revision, even across restarts. A changed file or
 a manual decision invalidates a late result. Workers cannot mark a book as a single story or change reading progress.
 
-**Publish confirmed OCR matches** is optional and off by default. It applies
-to new scans where the server located every heading except one interior
+**Publish confirmed OCR matches** is optional and off by default. Besides
+[whole volumes read page by page](#reading-every-page), it applies to new scans
+where the server located every heading except one interior
 chapter, found no competing number at that position, and measured a constant
 page offset across a consecutive contents list. A trusted Tesseract worker
 must then scan the whole volume and report exactly the same chapter numbers

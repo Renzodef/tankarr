@@ -124,7 +124,7 @@ def _between(volume, neighbours, known):
 
 
 def save(settings, database, row, pages, enlarged):
-    """Publish a certain index, otherwise keep the review with what was learned."""
+    """Keep the result as a proposal, or publish a certain one when allowed."""
     digest = row["library_sha256"]
     records = indexes(settings.data_dir)
     item = records.get(digest)
@@ -138,7 +138,10 @@ def save(settings, database, row, pages, enlarged):
     result = analyse(pages, gather(database, row, records), enlarged)
     done = {"text": reader_text.METHOD}
     proposal = {**item, **done}
-    if result.outcome == "certain":
+    outcome = result.outcome
+    if outcome == "certain" and not settings.reader_confirm_ocr:
+        outcome = "estimated"
+    if outcome == "certain":
         proposal = {
             "source": "ocr",
             "sections": result.sections,
@@ -147,7 +150,10 @@ def save(settings, database, row, pages, enlarged):
         }
         if item.get("alternates"):
             proposal["alternates"] = item["alternates"]
-    elif result.sections and len(result.sections) >= len(item.get("suggested") or []):
+    elif result.sections and (
+        result.outcome == "certain"
+        or len(result.sections) >= len(item.get("suggested") or [])
+    ):
         proposal.update(worker="text", suggested=result.sections)
     saved = persist(
         settings.data_dir,
@@ -155,7 +161,7 @@ def save(settings, database, row, pages, enlarged):
         proposal,
         expected_review=item,
     )
-    return result.outcome if saved else None
+    return outcome if saved else None
 
 
 class ReaderText:
