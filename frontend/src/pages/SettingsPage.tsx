@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { api, type ReaderDiscoveryMatch } from "../api";
+import { ReaderVisionModel } from "../components/ReaderVisionModel";
 import { SuwayomiManager } from "../components/SuwayomiManager";
 import { Icon, LANGUAGES, MONITOR_OPTIONS, Spinner, StatusPill, useApp } from "../components";
 import { useUnsavedChangesGuard } from "../useUnsavedChangesGuard";
@@ -715,6 +716,40 @@ const SECTIONS: SectionDef[] = [
         label: msg("Automatic chapter indexing"),
         hint: msg("Scan existing and new volumes locally. Check uncertain OCR results before publishing chapter jumps. Turning this off keeps saved indexes."),
         kind: "boolean",
+      },
+      {
+        key: "reader_index_workers",
+        label: msg("External chapter review workers"),
+        hint: msg("Allow trusted workers to check uncertain volumes. Requires automatic indexing and a running worker. Confirm proposals in the Reader."),
+        kind: "boolean",
+      },
+      {
+        key: "reader_confirm_ocr",
+        label: msg("Publish confirmed OCR matches"),
+        hint: msg("With automatic indexing and trusted workers enabled, publish a single missing heading only when a full OCR pass confirms every chapter and page. AI results still require review."),
+        kind: "boolean",
+        visibleWhen: { key: "reader_index_workers", equals: "true" },
+      },
+      {
+        key: "reader_vision_url",
+        label: msg("Local vision model server"),
+        hint: msg("Address of an Ollama server on your network, for example http://192.0.2.10:11434. Pages of volumes waiting for a chapter index are sent only to this address."),
+        kind: "url",
+        visibleWhen: { key: "reader_auto_index", equals: "true" },
+      },
+      {
+        key: "reader_vision_model",
+        label: msg("Vision model"),
+        hint: msg("Tested model: qwen3-vl:4b-instruct. Other vision models can work but are not tested."),
+        kind: "text",
+        visibleWhen: { key: "reader_auto_index", equals: "true" },
+      },
+      {
+        key: "reader_confirm_vision",
+        label: msg("Publish indexes confirmed by the vision model"),
+        hint: msg("Only when the chapter numbers found on the pages are consecutive and agree with the printed contents list, a neighbouring volume or the known chapter list. Anything else stays in review."),
+        kind: "boolean",
+        visibleWhen: { key: "reader_auto_index", equals: "true" },
       },
       {
         key: "reader_display_mode",
@@ -1791,6 +1826,12 @@ export default function SettingsPage() {
               </div>
             ) : null}
             {section.title === "Reader" ? <ChapterQueue /> : null}
+            {section.title === "Reader" && settings.reader_vision_url && values.reader_auto_index === "true" ? (
+              // The key reloads the status once a new address or model is saved.
+              <ReaderVisionModel
+                key={`${String(settings.reader_vision_url.value ?? "")}|${String(settings.reader_vision_model?.value ?? "")}`}
+              />
+            ) : null}
             {section.title === "Reader" ? (
               <div className="form-row setting-test-row reader-actions">
                 <button
@@ -1995,7 +2036,7 @@ function ChapterQueue() {
       {queue.review.length > 0 && <>
         <input type="search" aria-label={t("Search series")} placeholder={t("Search series")} value={query} onChange={e => setQuery(e.target.value)} />
         <ul>{matches.slice(0,limit).map(r => <li key={r.id}>
-          <a href={`#/reader/${encodeURIComponent(r.id)}`}>{r.series} · {t("Volume")} {r.volume}{r.suggested ? " · OCR" : ""}</a>
+          <a href={`#/reader/${encodeURIComponent(r.id)}`}>{r.series} · {t("Volume")} {r.volume}{r.worker === "vision" ? " · AI" : r.worker === "ocr" || r.suggested ? " · OCR" : ""}{r.worker && !r.suggested ? " · " + t("No proposal") : ""}</a>
         </li>)}</ul>
         {matches.length > limit && <button className="btn btn-small" type="button" onClick={() => setLimit(n => n+25)}>{t("Show more")}</button>}
       </>}

@@ -63,7 +63,8 @@ of them itself: installing the managed Suwayomi server switches Suwayomi on,
 the setup checklist records its completion, and choosing Komga on the Reader
 tab sets up the Komga link.
 
-Addresses saved on the Settings page for Suwayomi, Prowlarr and qBittorrent,
+Addresses saved on the Settings page for Suwayomi, Prowlarr, qBittorrent and
+the Reader vision model,
 and Komga addresses that use plain `http://`, must be a root address (no path)
 on your own network: a host name without dots (such as the Docker service name
 `prowlarr`), `localhost`, a name ending in `.local`, `.lan` or `.home.arpa`, or
@@ -446,6 +447,11 @@ scanned and up to date.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `TANKARR_READER_AUTO_INDEX` | `false` | Settings → Reader → Automatic chapter indexing. Process existing and new CBZ volumes locally, one at a time. Use assembly records and embedded chapter bookmarks before local English or Italian OCR. Turning this off stops the queue and keeps saved indexes. When Tankarr rewrites only ComicInfo.xml, it preserves confirmed navigation and single-volume decisions if the original archive digest and page count match. External file changes still need verification. |
+| `TANKARR_READER_INDEX_WORKERS` | `false` | Settings → Reader → External chapter review workers. Allow trusted workers to propose chapters for unresolved volumes. Requires automatic indexing. See [running workers](#running-chapter-review-workers). |
+| `TANKARR_READER_CONFIRM_OCR` | `false` | Settings → Reader → Publish confirmed OCR matches. Requires automatic indexing and external review workers. See [running workers](#running-chapter-review-workers). |
+| `TANKARR_READER_VISION_URL` | empty | Settings → Reader → Local vision model server. Root address of an Ollama server on the local network, for example `http://192.0.2.10:11434`. Requires automatic indexing. Pages of unresolved volumes are sent only to this address. See [local vision model](#local-vision-model). |
+| `TANKARR_READER_VISION_MODEL` | `qwen3-vl:4b-instruct` | Settings → Reader → Vision model. Name of a vision model installed on that server. Hosted (`cloud`) variants are rejected. |
+| `TANKARR_READER_CONFIRM_VISION` | `false` | Settings → Reader → Publish indexes confirmed by the vision model. See [local vision model](#local-vision-model) for the conditions. |
 | `TANKARR_READER_KIND` | `auto` | Reader that series and book links open: `tankarr` (built-in), `komga`, `kavita`, `stump`, `grimmory`, `url` (the series URL template) or `none`. `auto` means Komga when the Komga link is enabled, otherwise the URL template when one is set, otherwise the built-in reader. Settings → Reader. |
 | `TANKARR_READER_DISPLAY_MODE` | `auto` | Default mode of the built-in reader: `manga` (pages, right to left unless the series says otherwise), `webtoon` (one continuous vertical strip) or `auto` (chosen per series from its metadata, then from the shape of its pages). A choice made on a series wins. Settings → Reader. |
 | `TANKARR_READER_URL` | *unset* | Address of the external reader as your browser reaches it, starting with `http://` or `https://`, for example `http://nas.local:25600` (Komga), `http://nas.local:5000` (Kavita), `http://nas.local:10801` (Stump) or `http://nas.local:6060` (Grimmory). Settings → Reader (Komga, Kavita, Stump or Grimmory). |
@@ -629,3 +635,94 @@ Each object identifies an exact `release_id` and full `sha256` for the
 alternate. Both copies must be owned in the same series and language.
 Changing either file invalidates the association. The alternate remains
 accessible directly. This does not alter acquisition or bookmarks.
+
+### Running chapter review workers
+
+Enable **Automatic chapter indexing** and **External chapter review workers**
+under Settings → Reader. Both default to off. This second pass covers unresolved
+CBZ volumes across all library categories, including novels stored as images.
+Individual chapter files, native ebooks and volumes with an approved index stay
+out of the queue. The primary scanner continues to work without a worker.
+
+Run one process on each trusted machine with the same Tankarr package installed.
+Use HTTPS and store the Tankarr API key in a private file readable only by the
+worker account. This is the full API key. Never put it in a notebook or share it
+with an inference service. The worker needs no library mount.
+
+```sh
+python -m tankarr.index_worker --server https://nas.local --key-file /run/secrets/reader-key
+```
+
+By default the worker reads every page with Tesseract. Install its Italian and
+English language data. For local vision inference instead, install a vision
+model such as a multimodal Qwen variant in Ollama on that machine. Append
+`--ollama-model MODEL` using the exact installed model name. Use a local model
+and disable cloud features on the inference host for private libraries.
+The worker sends a resized grayscale page to the local Ollama chat endpoint
+on port 11434. It uses [image input](https://docs.ollama.com/capabilities/vision)
+and a [structured response](https://docs.ollama.com/capabilities/structured-outputs).
+No account with an AI assistant is required.
+
+For a persistent OCR process use [the worker Compose example](https://github.com/Renzodef/tankarr/blob/main/contrib/reader-worker/compose.yaml).
+For a single job add `--once` to the Python command. Each process takes one
+volume at a time. Up to eight volumes can be leased concurrently on a server.
+The server offers the newest additions first. Reservations expire after ten
+minutes without renewal. A server restart releases reservations. Failed jobs
+back off for 15 minutes. A worker that cannot reach the server retries after
+90 seconds. Stopping either switch rejects new jobs and results. An ongoing
+page request or inference can finish before the next heartbeat.
+
+Open **Chapter index** in Reader settings to see OCR and AI results. Review
+the suggested positions against the pages in the Reader before saving. An
+empty or ambiguous result leaves the previous suggestion intact. If OCR found
+no proposals, a vision worker may try that volume once. Completed
+proposals persist per file revision, even across restarts. A changed file or
+a manual decision invalidates a late result. Workers cannot mark a book as a single story or change reading progress.
+
+**Publish confirmed OCR matches** is optional and off by default. It applies
+to new scans where the server located every heading except one interior
+chapter, found no competing number at that position, and measured a constant
+page offset across a consecutive contents list. A trusted Tesseract worker
+must then scan the whole volume and report exactly the same chapter numbers
+and reader pages. The server publishes the index only on full agreement.
+Existing reviews without this evidence, conflicts, gaps at either end and
+all vision proposals from workers stay in review. This never edits pages or
+archives.
+
+### Local vision model
+
+Tankarr can read unresolved volumes itself with a vision model served by
+[Ollama](https://ollama.com) on another machine of the local network. No worker
+process is needed. The model needs about 4 GB of memory on that machine, so a
+small server such as a Raspberry Pi should only host Tankarr.
+
+1. Start Ollama on the machine with the model and allow connections from the
+   Tankarr host (`OLLAMA_HOST=0.0.0.0`). Ollama has no authentication: keep the
+   port inside the local network.
+2. Enable **Automatic chapter indexing** and enter the address under
+   **Local vision model server** in Settings → Reader.
+3. Tankarr lists suggested models and marks the tested one. **Download** asks
+   the Ollama server to fetch it. The other models are alternatives for larger
+   or smaller machines and have not been measured.
+
+Automatic indexing still tries assembly records, bookmarks and OCR first. The
+vision model then reads the volumes left in review, newest first, one page at a
+time. Expect a few seconds per page. If the server goes away, Tankarr waits and
+resumes from the page it had reached. Each volume is read once per model.
+
+Results appear in **Chapter index** as suggestions. With **Publish indexes
+confirmed by the vision model** on, Tankarr publishes a result by itself only
+when all of these hold:
+
+- every chapter has one opening and the numbers are consecutive. A chapter
+  recognised by its title alone stays a suggestion
+- no other heading in the volume remains unexplained
+- chapter lengths are plausible
+- the chapter list from the catalogue or the printed contents matches in full,
+  or the index of the previous volume continues the same numbering. Numbering
+  that starts from chapter 1 can also be confirmed by the next volume. A first
+  volume can simply start from chapter 1
+- neither a neighbouring volume nor another chapter list shows a chapter missing
+  before the first one or after the last one
+
+Everything else stays in review. Pages and archives are never edited.
