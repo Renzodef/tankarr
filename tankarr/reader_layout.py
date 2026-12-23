@@ -42,7 +42,8 @@ _TENS = {
     )
 }
 _HEADING = re.compile(
-    rf"(?<![a-z])(?P<w>{_WORD})\s*[.:#\-–—~_*]*\s*(?P<n>[0-9OolI|]{{1,4}}(?:[.,]\d)?)(?![\d])",
+    rf"(?<![a-z])(?P<w>{_WORD})\s*[.:#\-–—~_*]*\s*(?P<n>[0-9OolI|]{{1,4}}(?:[.,]\d)?)(?![\d])"
+    r"(?:(?<=\d)|(?![a-z]))",  # The first letter of a glued title is no digit.
     re.I,
 )
 _SPELLED = re.compile(
@@ -355,6 +356,7 @@ def _numbered_contents(pages):
                 match
                 and match.start() <= 3
                 and re.search(r"\d", match["n"])
+                and _number(match["n"])
                 and not _CLOSING.search(text)
             ):
                 middle = row[3] + row[5] / 2

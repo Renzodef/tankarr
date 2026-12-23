@@ -161,6 +161,23 @@ def test_roman_titles_are_still_read():
     assert result.sections == [["1", 5], ["2", 29], ["3", 53], ["4", 78]]
 
 
+def test_title_glued_to_its_number_keeps_the_number():
+    listed = ["Contents"]
+    listed += ["Lesson 104 Moonlight ... 5", "LeSSon105LOVE LOVE ... 29"]
+    listed += ["Lesson106 Great Teacher ... 53", "Lesson 107 Onizuka ... 78"]
+    headings = {5: ["Lesson 104"], 29: ["Lesson 105"], 53: ["Lesson 106"]}
+    result = analyse(
+        volume(100, {2: listed, **headings, 78: ["Lesson 107"]}), Evidence()
+    )
+    assert result.sections == [["104", 5], ["105", 29], ["106", 53], ["107", 78]]
+
+
+def test_unreadable_number_in_the_contents_is_skipped():
+    listed = [line.replace("Chapter 10", "Chapter L0") for line in FOUR[2]]
+    result = analyse(volume(100, {2: listed, **HEADINGS}), Evidence())
+    assert {page for _, page in result.sections} <= {5, 29, 53, 78}
+
+
 def test_title_with_the_end_does_not_close_a_chapter():
     entries = [(127, 5), (128, 51), (129, 97)]
     texts = {page: [f"Episode {n}: Plain"] for n, page in entries}
