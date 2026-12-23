@@ -129,6 +129,38 @@ def test_catalogue_lengths_contradicted_by_the_pages_are_no_suggestion():
     assert analyse(pages, evidence).outcome != "certain"
 
 
+FABLE = dict(
+    zip(range(108, 119), (4, 22, 40, 58, 75, 90, 108, 126, 144, 161, 179), strict=True)
+)
+DECLARED = (21, 18, 18, 17, 15, 18, 18, 18, 17, 18, 20)
+FABLE_CATALOGUE = Evidence(
+    expected=[[str(n) for n in FABLE]],
+    lengths=[dict(zip(map(str, FABLE), DECLARED, strict=True))],
+)
+
+
+def test_catalogue_lengths_do_not_replace_unread_titles():
+    # Two titles fit the declared lengths minus two pages, the other nine do not.
+    texts = {FABLE[n]: [f"Chapter {n} /"] for n in (108, 109)}
+    assert analyse(volume(199, texts), FABLE_CATALOGUE).outcome != "certain"
+
+
+def test_ones_read_as_letters_are_not_roman_numbers():
+    read = "108 109 IIo III II2 II3 II4 II5 II6 II7 II8".split()
+    texts = {p: [f"Chapter {t} /"] for p, t in zip(FABLE.values(), read, strict=True)}
+    result = analyse(volume(199, texts), FABLE_CATALOGUE)
+    # The catalogue pulls the first opening a little towards the cover.
+    assert result.sections[1:] == [[str(n), p] for n, p in FABLE.items()][1:]
+
+
+def test_roman_titles_are_still_read():
+    opened = {"I": 5, "II": 29, "III": 53, "IV": 78}
+    texts = {page: [f"Chapter {n}"] for n, page in opened.items()}
+    listed = Evidence(expected=[["1", "2", "3", "4"]])
+    result = analyse(volume(100, texts), listed)
+    assert result.sections == [["1", 5], ["2", 29], ["3", 53], ["4", 78]]
+
+
 def test_title_with_the_end_does_not_close_a_chapter():
     entries = [(127, 5), (128, 51), (129, 97)]
     texts = {page: [f"Episode {n}: Plain"] for n, page in entries}
