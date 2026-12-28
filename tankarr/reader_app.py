@@ -18,7 +18,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from fastapi import APIRouter, FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
@@ -351,7 +351,6 @@ def register_reader_app_routes(
     series_metadata: Callable[[str], dict[str, Any]],
     cover: Callable[..., Awaitable[Response]],
 ) -> None:
-    router = APIRouter(prefix="/v1", tags=["Tankarr Reader"])
     # The snapshot changes only with the library: convert each one once.
     converted: tuple[bytes, list[dict[str, Any]], bytes] | None = None
 
@@ -369,7 +368,7 @@ def register_reader_app_routes(
         body = payload if isinstance(payload, bytes) else fastjson.dumps(payload)
         return Response(body, media_type="application/json", headers=_PRIVATE)
 
-    @router.get("/status")
+    @app.get("/v1/status")
     def status():
         # read_only describes the library: bookmarks can be written.
         return private(
@@ -384,14 +383,14 @@ def register_reader_app_routes(
             }
         )
 
-    @router.get("/library")
+    @app.get("/v1/library")
     async def list_library(request: Request):
         # The app asks for exact counts when the reader pulls to refresh.
         refresh = request.headers.get("cache-control") == "no-cache"
         _items, body = await library(refresh)
         return private(body)
 
-    @router.get("/series/{series_id}")
+    @app.get("/v1/series/{series_id}")
     def list_books(series_id: str):
         try:
             database.get_manga(series_id, include_logical_counts=False)
@@ -404,11 +403,11 @@ def register_reader_app_routes(
         ]
         return private({"books": [book for book in books if book is not None]})
 
-    @router.get("/series/{series_id}/cover")
+    @app.get("/v1/series/{series_id}/cover")
     async def series_cover(series_id: str, request: Request):
         return await cover(series_id, _COVER_WIDTH, request, None)
 
-    @router.get("/series/{series_id}/catalogues")
+    @app.get("/v1/series/{series_id}/catalogues")
     async def series_catalogues(series_id: str):
         items, _body = await library()
         item = next((item for item in items if item["id"] == series_id), None)
@@ -424,23 +423,23 @@ def register_reader_app_routes(
             }
         )
 
-    @router.get("/books/{book_id}")
+    @app.get("/v1/books/{book_id}")
     async def get_book(book_id: str):
         book = await reader.read_book(book_id)
         release = await run_in_threadpool(database.get_chapter, book_id)
         return private(open_book(book, _revision(release.get("library_sha256"))))
 
-    router.add_api_route(
-        "/books/{release_id}/pages/{page_index}", reader.read_page, methods=["GET"]
+    app.add_api_route(
+        "/v1/books/{release_id}/pages/{page_index}", reader.read_page, methods=["GET"]
     )
 
-    @router.get("/bookmarks")
+    @app.get("/v1/bookmarks")
     def list_bookmarks():
         return private(
             {"items": [bookmark_item(item) for item in reader.list_bookmarks()]}
         )
 
-    @router.put("/series/{series_id}/bookmark")
+    @app.put("/v1/series/{series_id}/bookmark")
     async def save_bookmark(series_id: str, bookmark: ReaderBookmark):
         await reader.save_bookmark(
             series_id,
@@ -451,14 +450,12 @@ def register_reader_app_routes(
             next(bookmark_item(item) for item in saved if item["manga_id"] == series_id)
         )
 
-    @router.delete("/series/{series_id}/bookmark")
+    @app.delete("/v1/series/{series_id}/bookmark")
     def delete_bookmark(series_id: str):
         reader.delete_bookmark(series_id)
         return private({"removed": True, "series_id": series_id})
 
-    @router.get("/{path:path}", include_in_schema=False)
+    @app.get("/v1/{path:path}", include_in_schema=False)
     def unknown(path: str):
         # Not the web interface, which answers every other unknown address.
         raise HTTPException(status_code=404, detail="Not found")
-
-    app.include_router(router)
