@@ -377,7 +377,7 @@ def register_reader_app_routes(
                 "api_version": 1,
                 "instance_id": instance_id(settings),
                 "read_only": True,
-                "reading_state_writable": True,
+                "reading_state_writable": not settings.restored_safe_mode,
                 "following_writable": False,
                 "push_notifications_available": False,
             }
@@ -385,7 +385,7 @@ def register_reader_app_routes(
 
     @app.get("/v1/library")
     async def list_library(request: Request):
-        # The app asks for exact counts when the reader pulls to refresh.
+        # The app asks for exact counts when it connects or is pulled to refresh.
         refresh = request.headers.get("cache-control") == "no-cache"
         _items, body = await library(refresh)
         return private(body)
@@ -446,13 +446,22 @@ def register_reader_app_routes(
             {"release_id": bookmark.book_id, "page_index": bookmark.page_index},
         )
         saved = await run_in_threadpool(reader.list_bookmarks)
-        return private(
-            next(bookmark_item(item) for item in saved if item["manga_id"] == series_id)
-        )
+        kept = next((each for each in saved if each["manga_id"] == series_id), None)
+        if kept is None:
+            raise HTTPException(
+                status_code=409, detail="The bookmark was removed at the same time"
+            )
+        return private(bookmark_item(kept))
 
     @app.delete("/v1/series/{series_id}/bookmark")
     def delete_bookmark(series_id: str):
-        reader.delete_bookmark(series_id)
+        try:
+            reader.delete_bookmark(series_id)
+        except HTTPException as exc:
+            # The app repeats a removal until it succeeds and sends nothing else
+            # before that. A series that is gone has no bookmark either.
+            if exc.status_code != 404:
+                raise
         return private({"removed": True, "series_id": series_id})
 
     @app.get("/v1/{path:path}", include_in_schema=False)

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 from io import BytesIO
 from pathlib import Path
 
@@ -48,6 +50,31 @@ def test_every_route_needs_the_tankarr_login(reader, path):
     assert client.get(path, auth=("reader", "wrong")).status_code == 401
 
 
+def test_a_proxy_that_signs_users_in_does_not_vouch_for_the_app(reader):
+    # The proxy lets /v1 through without its login, so everybody reaches it.
+    client, _database, app = reader
+    settings = app.state.settings
+    settings.auth_method = "external"
+    settings.auth_trusted_proxies = "172.18.0.2"
+    settings.auth_required_for_local = False
+    proxied = TestClient(app, client=("172.18.0.2", 40000))
+    forwarded = {"X-Forwarded-For": "203.0.113.9"}
+    bookmark = {"book_id": "book-1", "page_index": 0}
+    for headers in (forwarded, {}):
+        assert proxied.get("/api/manga", headers=headers).status_code == 200
+        assert proxied.get("/v1/library", headers=headers).status_code == 401
+        page = proxied.get("/v1/books/book-1/pages/0", headers=headers)
+        assert page.status_code == 401
+        assert (
+            proxied.put(
+                "/v1/series/series-1/bookmark", json=bookmark, headers=headers
+            ).status_code
+            == 401
+        )
+    assert proxied.get("/v1/library", auth=("reader", "wrong")).status_code == 401
+    assert proxied.get("/v1/library", auth=LOGIN).status_code == 200
+
+
 def test_status_is_what_the_app_checks_before_it_connects(reader):
     client, _database, app = reader
     status = client.get("/v1/status").json()
@@ -61,6 +88,32 @@ def test_status_is_what_the_app_checks_before_it_connects(reader):
     identity = (app.state.settings.data_dir / ".tankarr-library-id").read_text()
     assert len(status["instance_id"]) == 32
     assert identity.strip() not in json.dumps(status)
+    app.state.settings.restored_safe_mode = True
+    assert client.get("/v1/status").json()["reading_state_writable"] is False
+
+
+def test_a_slow_rebuild_does_not_keep_the_app_waiting(reader, monkeypatch):
+    client, database, _app = reader
+    before = client.get("/v1/library").json()
+    release = threading.Event()
+
+    def slow(*_args):
+        release.wait(10)
+        return {}
+
+    monkeypatch.setattr("tankarr.app.READER_APP_REFRESH_SECONDS", 0.1)
+    monkeypatch.setattr("tankarr.app.index_findings", slow)
+    database.update_manga("series-1", {"category_override": "manhwa"})
+    try:
+        started = time.monotonic()
+        fresh = client.get("/v1/library", headers={"Cache-Control": "no-cache"})
+        assert time.monotonic() - started < 5
+        assert fresh.json() == before
+    finally:
+        release.set()
+    monkeypatch.setattr("tankarr.app.READER_APP_REFRESH_SECONDS", 10)
+    exact = client.get("/v1/library", headers={"Cache-Control": "no-cache"}).json()
+    assert before["items"][0]["category"] != exact["items"][0]["category"] == "manhwa"
 
 
 def test_library_lists_books_without_private_fields(reader):
@@ -109,6 +162,9 @@ def test_bookmark_is_the_one_of_the_built_in_reader(reader):
     removed = client.delete("/v1/series/series-1/bookmark")
     assert removed.json() == {"removed": True, "series_id": "series-1"}
     assert client.get("/v1/bookmarks").json() == {"items": []}
+    # The app repeats a removal until it succeeds, also when the series is gone.
+    gone = client.delete("/v1/series/gone/bookmark")
+    assert (gone.status_code, gone.json()["removed"]) == (200, True)
 
 
 @pytest.mark.parametrize(

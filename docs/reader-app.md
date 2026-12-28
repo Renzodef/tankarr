@@ -70,13 +70,19 @@ not follow redirects.
 - A proxy that signs users in itself (Authelia, Authentik, Caddy
   `forward_auth`) answers with a login page the app cannot fill in. Let the
   paths under `/v1/` through without the proxy's login. Tankarr still asks for
-  its own user name and password there, and slows down repeated failures.
+  its own user name and password there, and slows down repeated failures. This
+  is also true with `TANKARR_AUTH_METHOD=external`, where the proxy's word is
+  enough for everything else. Set `TANKARR_AUTH_USERNAME` and
+  `TANKARR_AUTH_PASSWORD` for the app.
 
 ## When it does not connect
 
 | What you see | What to check |
 | --- | --- |
-| "Invalid reader username or password." | Use the user name and password of **Settings → Security**, not the API key. After several failed attempts Tankarr makes the same address wait, up to a minute. |
-| "This address is not your configured Tankarr reader." or "Resource unavailable" | The Tankarr version, on the System page: it must be 0.25 or later. Behind a proxy with its own login, let `/v1/` through. |
+| "Invalid reader username or password." | Use the user name and password of **Settings → Security**, not the API key. |
+| "Resource unavailable (429)" | Too many failed attempts. Wait a minute, then try again with the right password. |
+| "The data couldn't be read because it isn't in the correct format." | The Tankarr version, on the System page: it must be 0.25 or later. Behind a proxy with its own login, let `/v1/` through. |
+| "This address is not your configured Tankarr reader." | Another server or another library answers at this address. Sign in again to use it. |
 | "Use a valid HTTPS address." | `http://` works only for addresses of the local network. Use `https://` for the others. |
 | A series is not in the library | The app lists the series that have a downloaded book or chapter, and the monitored ones that still miss some. |
+| A series has books, but its page is empty | The reader opens CBZ archives and folders of pictures. Other files, such as PDF, are counted but not listed. |

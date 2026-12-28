@@ -301,6 +301,7 @@ logger = logging.getLogger(__name__)
 # How long a finished system-status snapshot is reused. The request itself
 # never runs the chapter scan, the metadata overview, or the job list.
 STATUS_SNAPSHOT_SECONDS = 30.0
+READER_APP_REFRESH_SECONDS = 5.0
 EMPTY_METADATA_COVERAGE: dict[str, int] = {
     "series_total": 0,
     "series_enriched": 0,
@@ -2993,11 +2994,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return await snapshot_response("library", payload, request)
 
     async def reader_app_library(refresh: bool) -> bytes:
-        payload = library_cache["payload"]
-        if refresh or payload is None:
+        if library_cache["payload"] is None:
             return await cached_library_payload()
         schedule_library_refresh()
-        return payload
+        if refresh:
+            # A cold rebuild can outlast the app's patience. The snapshot is
+            # complete, and the next request gets the exact counts.
+            await asyncio.wait(
+                {library_cache["refresh_task"]}, timeout=READER_APP_REFRESH_SECONDS
+            )
+        return library_cache["payload"]
 
     @app.get("/api/manga/{manga_id}/preview")
     async def preview_manga(
