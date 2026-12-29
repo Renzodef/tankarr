@@ -256,3 +256,35 @@ def test_checks_survive_new_metadata_in_the_same_file(tmp_path, monkeypatch):
             )
         chapter = client.get("/api/manga/dai").json()["chapters"][0]
         assert chapter["language_check"]["verdict"] == "different"
+
+
+@pytest.mark.parametrize("manga_id", [None, "dai"])
+def test_reading_the_checks_never_scans_the_catalogue(tmp_path, monkeypatch, manga_id):
+    app, _archive = library(tmp_path, monkeypatch, FOREIGN)
+    database = app.state.database
+    with database.connect() as connection:
+        # After an upgrade SQLite knows the size of the catalogue, not of the checks.
+        connection.execute("ANALYZE")
+        connection.execute("DELETE FROM sqlite_stat1")
+        connection.execute(
+            "INSERT INTO sqlite_stat1 (tbl, idx, stat) VALUES"
+            " ('chapter_release', NULL, '730000')"
+        )
+    statements = []
+    real = database._open
+
+    def traced():
+        connection = real()
+        connection.set_trace_callback(statements.append)
+        return connection
+
+    monkeypatch.setattr(database, "_open", traced)
+    database._idle.clear()
+    database.language_checks(manga_id)
+    query = next(sql for sql in statements if "FROM language_check" in sql)
+    with database.connect() as connection:
+        plan = [
+            str(row[3]) for row in connection.execute("EXPLAIN QUERY PLAN " + query)
+        ]
+    assert plan[0].startswith("SEARCH lc" if manga_id else "SCAN lc"), plan
+    assert plan[1].startswith("SEARCH c "), plan

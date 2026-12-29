@@ -1040,8 +1040,10 @@ SCHEMA_VERSION = 16
 # Weaker evidence never replaces stronger evidence about the same pages.
 LANGUAGE_CHECK_SOURCES = ("import", "pages", "manual")
 # New metadata changes the file but not its pages, so either hash is enough.
+# CROSS JOIN fixes the order: a library has a few thousand checks and follows
+# hundreds of thousands of releases.
 _LANGUAGE_CHECK_JOIN = """
-    FROM language_check lc JOIN chapter_release c ON c.id=lc.chapter_id
+    FROM language_check lc CROSS JOIN chapter_release c ON c.id=lc.chapter_id
     WHERE c.downloaded=1 AND (
         (lc.content_sha256<>'' AND lc.content_sha256=c.local_import_sha256)
         OR (lc.library_sha256<>'' AND lc.library_sha256=c.library_sha256)
@@ -8770,7 +8772,7 @@ class Database:
         rank = {name: index for index, name in enumerate(LANGUAGE_CHECK_SOURCES)}
         with self.connect() as connection:
             stored = connection.execute(
-                f"SELECT lc.source {_LANGUAGE_CHECK_JOIN} AND c.id=?",
+                f"SELECT lc.source {_LANGUAGE_CHECK_JOIN} AND lc.chapter_id=?",
                 (str(chapter_id),),
             ).fetchone()
             if stored and rank[stored["source"]] > rank[check["source"]]:
@@ -8803,6 +8805,7 @@ class Database:
     def language_checks(self, manga_id: str | None = None) -> list[dict[str, Any]]:
         """Checks that still describe the pages on disk."""
 
+        one_series = "" if manga_id is None else "AND lc.manga_id=?"
         with self.connect() as connection:
             rows = connection.execute(
                 f"""
@@ -8812,9 +8815,9 @@ class Database:
                        COALESCE(c.release_unit, 'chapter') AS unit,
                        CASE WHEN c.release_unit='volume' THEN c.volume
                             ELSE COALESCE(c.chapter, c.volume) END AS number
-                {_LANGUAGE_CHECK_JOIN} AND (? IS NULL OR lc.manga_id=?)
+                {_LANGUAGE_CHECK_JOIN} {one_series}
                 """,
-                (manga_id, manga_id),
+                () if manga_id is None else (manga_id,),
             ).fetchall()
         return [
             {**dict(row), "sample_pages": json.loads(row["sample_pages"])}
