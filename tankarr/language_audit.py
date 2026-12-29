@@ -487,6 +487,7 @@ def _widen_inconclusive_sample(
     dialogue = _english_dialogue_pages(noisy)
     if _english_dialogue_pages(sampled) > _english_dialogue_pages(unique):
         evidence["repeated_text_review_required"] = True
+    evidence["sample_pages"] = [index + 1 for index in sorted([*indexes, *extra])]
     evidence["widened_sample"] = {
         "sampled_pages": len(extra),
         "confirmed_pages": confirmed,
@@ -609,6 +610,8 @@ def audit_english_pages(
     evidence.update(
         {
             "sampled_pages": len(indexes),
+            "sample_pages": [index + 1 for index in indexes],
+            "dialogue_pages": _english_dialogue_pages(unique),
             "successful_samples": len(texts),
             "failed_samples": failures,
             "engine": "tesseract-eng",
