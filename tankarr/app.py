@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import threading
 import zipfile
+import zlib
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -6229,6 +6230,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Manga not found") from exc
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (zipfile.BadZipFile, zlib.error) as exc:
+            raise HTTPException(
+                status_code=409, detail=f"The archive is damaged: {exc}"
+            ) from exc
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 

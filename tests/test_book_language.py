@@ -288,3 +288,20 @@ def test_reading_the_checks_never_scans_the_catalogue(tmp_path, monkeypatch, man
         ]
     assert plan[0].startswith("SEARCH lc" if manga_id else "SCAN lc"), plan
     assert plan[1].startswith("SEARCH c "), plan
+
+
+@pytest.mark.parametrize("damage", ["cut", "page"])
+def test_a_damaged_file_is_refused_with_a_reason(tmp_path, monkeypatch, damage):
+    app, archive = library(tmp_path, monkeypatch, FOREIGN)
+    data = bytearray(archive.read_bytes())
+    if damage == "cut":
+        archive.write_bytes(data[: len(data) // 2])
+    else:
+        start = data.index(b"IDAT")
+        data[start : start + 8] = b"\0" * 8
+        archive.write_bytes(data)
+    with TestClient(app) as client:
+        refused = import_volume(client, archive)
+        assert refused.status_code == 409
+        assert "damaged" in refused.json()["detail"]
+        assert client.get("/api/manga/dai").json()["chapters"] == []
