@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Modal, Spinner, StatusPill, formatBytes, humanize, languageName } from "../components";
+import { Modal, Spinner, StatusPill, detectedLanguageName, formatBytes, humanize, languageName } from "../components";
 import { serverUrl } from "../serverUrl";
 
 import type { SeriesAuditFile, SeriesAuditSourceKey, SeriesAuditReport, SeriesAuditPreview, SeriesAuditResult, SeriesMetadataFinding } from "../types";
@@ -10,7 +10,7 @@ function metadataFindingLabel(finding: SeriesMetadataFinding) {
   if (finding.code === "missing_volume_artwork") return t("Choose a cover for each of these books: {numbers}.", { numbers: (finding.book_numbers ?? []).join(", ") });
   if (finding.code === "missing_chapter_index") return t("Add a chapter index in the Reader, or mark as having no chapters: {numbers}.", { numbers: (finding.book_numbers ?? []).join(", ") });
   if (finding.code === "book_language") {
-    const books = (finding.books ?? []).map((item) => `${item.unit === "volume" ? t("Book") : t("Chapter")} ${item.number ?? t("special")} (${item.detected_language ? languageName(item.detected_language) : t("unclear")})`).join(", ");
+    const books = (finding.books ?? []).map((item) => `${item.unit === "volume" ? t("Book") : t("Chapter")} ${item.number ?? t("special")} (${item.detected_language ? detectedLanguageName(item.detected_language) : t("unclear")})`).join(", ");
     return t("The series is kept in {language}, but these pages may not be: {books}.", { language: languageName(finding.series_language ?? ""), books });
   }
   if (finding.code === "no_external_metadata") return t("No metadata source is linked: add a MangaBaka or MangaUpdates entry in Metadata sources.");

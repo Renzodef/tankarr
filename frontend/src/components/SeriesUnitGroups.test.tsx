@@ -56,7 +56,7 @@ it("reports a book in another language and leaves it readable", () => {
     book("3", [], { owned: true, language_check: { ...check, detected: "en", verdict: "confirmed" } }),
   ], { uniform: "books" }));
   const first = within(screen.getByRole("region", { name: "Book 1" }));
-  expect(first.getByText(/^Looks like Portuguese/).title).toContain("226");
+  expect(first.getByText("Looks like Portuguese").title).toContain("226");
   expect(first.getAllByRole("link").length).toBeGreaterThan(0);
   expect(within(screen.getByRole("region", { name: "Book 2" })).getByText("Language unclear")).toBeTruthy();
   expect(within(screen.getByRole("region", { name: "Book 3" })).queryByText(/Looks like|unclear/)).toBeNull();
