@@ -94,10 +94,29 @@ def test_import_sample_becomes_a_report():
     assert (refused["source"], refused["confidence"]) == ("import", 0.67)
     approved = from_import(audit, foreign, expected="en", confirmed_by_hand=True)
     assert (approved["verdict"], approved["source"]) == ("confirmed", "manual")
+    # Portuguese shares its alphabet with English: the English check alone passes it.
+    sampled = {**audit, "page_languages": {"pt": 2, "en": 1}}
+    ocr = {"verdict": "confirmed", "basis": "ocr", "reason": "ok"}
+    named = from_import(sampled, ocr, expected="en")
+    assert (named["verdict"], named["detected"]) == ("different", "pt")
+    assert named["confidence"] == 0.67
+    one_page = {**audit, "page_languages": {"pt": 1, "en": 1}}
+    assert from_import(one_page, ocr, expected="en")["verdict"] == "confirmed"
+    for votes in ({"pt": 1}, {}):
+        no_english = from_import({**audit, "page_languages": votes}, ocr, expected="en")
+        assert (no_english["verdict"], no_english["detected"]) == ("unconfirmed", None)
+    italian = {**audit, "page_languages": {"it": 3}}
+    other = {"verdict": "review", "basis": "release_language", "reason": "not English"}
+    assert from_import(italian, other, expected="it")["verdict"] == "confirmed"
+    # Japanese pages read with English letters never turn into English.
+    noise = {**audit, "page_languages": {"en": 2}}
+    drawn = {"verdict": "refused", "basis": "foreign_script", "reason": "other"}
+    assert from_import(noise, drawn, expected="en")["detected"] == "ja"
+    # The label let it in; nobody read English on the pages.
     silent = from_import(
         {}, {"verdict": "confirmed", "basis": "metadata_fallback"}, expected="en"
     )
-    assert (silent["verdict"], silent["detected"]) == ("confirmed", None)
+    assert (silent["verdict"], silent["detected"]) == ("unconfirmed", None)
 
 
 FOREIGN = {

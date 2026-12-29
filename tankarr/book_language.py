@@ -179,8 +179,9 @@ def from_import(
     detected, confidence = None, 0.0
     verdict = UNCONFIRMED
     if decision.get("verdict") == "confirmed":
-        verdict = CONFIRMED
+        # A release that comes in on its label alone was not read: keep the doubt.
         if decision.get("basis") in ("ocr", "release_ocr"):
+            verdict = CONFIRMED
             detected = "en"
             confidence = max(agree, 1) / max(read, 1)
     elif decision.get("basis") == "foreign_script":
@@ -195,6 +196,15 @@ def from_import(
             detected, seen = guesses.most_common(1)[0]
             confidence = seen / len(samples)
             verdict = DIFFERENT
+    # The English check tells alphabets apart, not Portuguese from English.
+    if "page_languages" in audit and decision.get("basis") != "foreign_script":
+        votes = Counter(audit["page_languages"])
+        (best, seen), (_, second) = [*votes.most_common(2), (None, 0), (None, 0)][:2]
+        if seen >= 2 and seen > second:
+            detected, confidence = best, seen / votes.total()
+            verdict = CONFIRMED if best == expected else DIFFERENT
+        elif not votes[expected]:
+            detected, confidence, verdict = None, 0.0, UNCONFIRMED
     if confirmed_by_hand:
         verdict = CONFIRMED
     return _check(

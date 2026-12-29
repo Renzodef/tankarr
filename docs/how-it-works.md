@@ -208,7 +208,9 @@ is `true` the language counts as confirmed by you.
 
 Tankarr keeps one language check per book: the expected and the detected
 language, the share of pages that agree, the pages it looked at, and where the
-answer comes from. Imports take a sample of pages. When every page of a volume is
+answer comes from. Imports take a sample of pages and count the common words of six
+European languages, so a Portuguese book does not pass for an English one. A book that
+came in on its label alone stays in doubt. When every page of a volume is
 read for its [chapter index](configuration.md#reading-every-page), that answer
 replaces the sample. A book in doubt is marked on the series page and listed in
 **Audit files** and in `GET /api/metadata/audit` under `book_language`. This is
