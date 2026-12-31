@@ -10,7 +10,10 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
-ARTWORK_THUMBNAIL_VERSION = 1
+from tankarr.artwork_frame import fill_frame, without_padding
+
+# Raise it when the rendering changes: caches and readers then ask again.
+ARTWORK_THUMBNAIL_VERSION = 2
 SUPPORTED_ARTWORK_THUMBNAIL_WIDTHS = frozenset({64, 192, 320, 640})
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -132,14 +135,13 @@ def _render_thumbnail(source: Path, destination: Path, width: int) -> None:
         )
         os.close(file_descriptor)
         with Image.open(source) as raw:
-            raw.draft("RGB", (width, width * 2))
-            image = ImageOps.exif_transpose(raw)
-            image.thumbnail(
-                (width, width * 2),
-                Image.Resampling.LANCZOS,
-                reducing_gap=3.0,
-            )
-            image.convert("RGB").save(
+            # Stored covers are 1000x1500: decode them whole, so that thin
+            # margins are still visible at the smallest widths.
+            raw.draft("RGB", (1000, 1500))
+            image = ImageOps.exif_transpose(raw).convert("RGB")
+            image.thumbnail((1000, 1500), Image.Resampling.LANCZOS, reducing_gap=3.0)
+            image = fill_frame(without_padding(image), (width, width * 3 // 2))
+            image.save(
                 temporary_name,
                 format="WEBP",
                 quality=78,

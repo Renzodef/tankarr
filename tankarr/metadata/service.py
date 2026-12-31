@@ -25,6 +25,7 @@ from PIL import Image, ImageOps, ImageStat, UnidentifiedImageError
 
 from tankarr import USER_AGENT
 from tankarr.archive import IMAGE_SUFFIXES
+from tankarr.artwork_frame import fill_frame
 from tankarr.artwork_urls import series_artwork_url, volume_artwork_url
 from tankarr.catalogue_consensus import AGREED, corroborate
 from tankarr.chapter_map import canonical_label, entries_from_releases
@@ -660,28 +661,9 @@ class ArtworkStore:
                 sample.thumbnail((64, 64), Image.Resampling.LANCZOS)
                 grayscale = images.enter_context(sample.convert("L"))
                 detail_stddev = float(ImageStat.Stat(grayscale).stddev[0])
-                average_image = images.enter_context(
-                    image.resize((1, 1), Image.Resampling.BOX)
-                )
-                average = average_image.getpixel((0, 0))
-                background = tuple(
-                    max(0, min(255, int(channel))) for channel in average
-                )
                 normalized = images.enter_context(
-                    Image.new("RGB", CANONICAL_ARTWORK_DIMENSIONS, background)
+                    fill_frame(image, CANONICAL_ARTWORK_DIMENSIONS)
                 )
-                contained = images.enter_context(
-                    ImageOps.contain(
-                        image,
-                        CANONICAL_ARTWORK_DIMENSIONS,
-                        Image.Resampling.LANCZOS,
-                    )
-                )
-                offset = (
-                    (CANONICAL_ARTWORK_DIMENSIONS[0] - contained.width) // 2,
-                    (CANONICAL_ARTWORK_DIMENSIONS[1] - contained.height) // 2,
-                )
-                normalized.paste(contained, offset)
 
                 for quality in (90, 86, 82, 78, 74, 68, 60, 52):
                     with BytesIO() as output:

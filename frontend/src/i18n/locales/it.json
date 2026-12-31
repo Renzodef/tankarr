@@ -2047,5 +2047,7 @@
   "Edition in {language}: {details}": "Edizione ({language}): {details}",
   "Local editions": "Edizioni locali",
   "Off": "Spento",
-  "Also show how each work is called and printed in this language, on the series page and in Tankarr Reader. Titles come from MangaBaka; publisher, volumes and status are recorded through the API. It never renames a series.": "Mostra anche come si chiama ed è pubblicata ogni opera in questa lingua, nella pagina della serie e in Tankarr Reader. I titoli arrivano da MangaBaka; editore, volumi e stato si registrano tramite API. Non rinomina mai una serie."
+  "Also show how each work is called and printed in this language, on the series page and in Tankarr Reader. Titles come from MangaBaka; publisher, volumes and status are recorded through the API. It never renames a series.": "Mostra anche come si chiama ed è pubblicata ogni opera in questa lingua, nella pagina della serie e in Tankarr Reader. I titoli arrivano da MangaBaka; editore, volumi e stato si registrano tramite API. Non rinomina mai una serie.",
+  "Java Metaspace (MiB)": "Metaspace di Java (MiB)",
+  "Memory for Java class metadata (128–1024). The default is 384 MiB; increase it if the managed server reports a Metaspace OutOfMemoryError.": "Memoria per i metadati delle classi Java (128–1024). Il valore predefinito è 384 MiB: aumentalo se il server gestito segnala un OutOfMemoryError di Metaspace."
 }
