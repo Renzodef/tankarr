@@ -648,6 +648,10 @@ function coverThumbnailWidth(className?: string): number | null {
   return null;
 }
 
+// Browsers keep a thumbnail for a year: a new rendering needs a new address.
+// Same number as ARTWORK_THUMBNAIL_VERSION in tankarr/artwork_thumbnails.py.
+const THUMBNAIL_RENDERING = 2;
+
 export function artworkThumbnailUrl(url: string | null, width: number): string | null {
   if (!url) return null;
   try {
@@ -659,7 +663,8 @@ export function artworkThumbnailUrl(url: string | null, width: number): string |
     const isSeries = /^\/api\/metadata\/artwork\/[^/]+\/series$/.test(pathname);
     const isVolume = /^\/api\/metadata\/artwork\/[^/]+\/volumes\/[^/]+$/.test(pathname);
     if (!isSeries && !isVolume) return resolved;
-    return `${URL_BASE}${pathname}/thumbnail/${width}${parsed.search}`;
+    const query = `${parsed.search ? `${parsed.search}&` : "?"}r=${THUMBNAIL_RENDERING}`;
+    return `${URL_BASE}${pathname}/thumbnail/${width}${query}`;
   } catch {
     return url;
   }
