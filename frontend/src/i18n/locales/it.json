@@ -2041,5 +2041,11 @@
   "Books without a chapter index: {volumes}.": "Libri senza indice dei capitoli: {volumes}.",
   "{count} missing + index": "{count} mancanti + indice",
   "Index missing": "Indice mancante",
-  "The books themselves are imported; only their chapter navigation is missing.": "I libri sono già importati; manca solo la navigazione per capitoli."
+  "The books themselves are imported; only their chapter navigation is missing.": "I libri sono già importati; manca solo la navigazione per capitoli.",
+  "Cancelled": "Interrotto",
+  "Title in {language}: {title}": "Titolo ({language}): {title}",
+  "Edition in {language}: {details}": "Edizione ({language}): {details}",
+  "Local editions": "Edizioni locali",
+  "Off": "Spento",
+  "Also show how each work is called and printed in this language, on the series page and in Tankarr Reader. Titles come from MangaBaka; publisher, volumes and status are recorded through the API. It never renames a series.": "Mostra anche come si chiama ed è pubblicata ogni opera in questa lingua, nella pagina della serie e in Tankarr Reader. I titoli arrivano da MangaBaka; editore, volumi e stato si registrano tramite API. Non rinomina mai una serie."
 }

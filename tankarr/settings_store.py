@@ -113,6 +113,7 @@ EDITABLE_SETTINGS: dict[str, SettingSpec] = {
     "page_quality_recovery_enabled": SettingSpec("bool"),
     "duplicate_cleanup_enabled": SettingSpec("bool"),
     "preferred_unit": SettingSpec("str", min_length=7, max_length=8),
+    "local_edition_language": SettingSpec("str", max_length=16),
     "auto_unit_strategy": SettingSpec("bool"),
     "assemble_books_automatically": SettingSpec("bool"),
     "enforce_complete_volumes": SettingSpec("bool"),
@@ -222,6 +223,8 @@ def coerce_setting(name: str, raw: str) -> Any:
             raise ValueError("komga_auth_method must be api_key or basic")
         if name in {"default_language", "suwayomi_language"}:
             return normalize_language_code(value)
+        if name == "local_edition_language":
+            return normalize_language_code(value) if value else ""
         if name == "import_list_anilist_username" and any(
             character.isspace() or not character.isprintable() for character in value
         ):

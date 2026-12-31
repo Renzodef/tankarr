@@ -1,6 +1,17 @@
 export type MonitorMode = "all" | "future" | "existing" | "on_completion" | "none";
 export type VolumeMonitorState = "automatic" | "monitored" | "ignored";
 export type PublicationStatusOverride = "automatic" | "continuing" | "hiatus" | "ended";
+/** The work as printed, or only called, in the language chosen for local editions. */
+export type LocalEdition = {
+  language: string;
+  title: string;
+  publisher?: string;
+  volumes?: number;
+  status?: "ongoing" | "completed" | "hiatus" | "cancelled";
+  url?: string;
+  source: "manual" | "catalogue";
+};
+
 export type LibraryStatusOverride = "automatic" | "up_to_date";
 
 export type PublicationSummary = {
@@ -581,6 +592,7 @@ export type MangaSummary = {
   authors_override?: string[] | null;
   authors_overridden?: boolean;
   source_authors?: string[];
+  local_edition?: LocalEdition | null;
   original_language: string | null;
   preferred_language: string;
   status: string | null;

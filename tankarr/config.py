@@ -161,6 +161,8 @@ class Settings(BaseSettings):
     retire_recycle: bool = True
     # Unit preference when both chapters and books can complete a series.
     preferred_unit: Literal["chapters", "volumes"] = "volumes"
+    # Show how each work is called and printed in this language. Empty: off.
+    local_edition_language: str = ""
     # When volumes can finish a series and chapters cannot, follow volumes
     # and stop monitoring chapter releases that have no file. An explicit
     # unit on the series is left alone. Downloaded chapter files stay.
@@ -431,6 +433,11 @@ class Settings(BaseSettings):
     @classmethod
     def validate_language(cls, value: str) -> str:
         return normalize_language_code(value)
+
+    @field_validator("local_edition_language")
+    @classmethod
+    def validate_local_edition_language(cls, value: str) -> str:
+        return normalize_language_code(value) if value.strip() else ""
 
     @field_validator("search_languages")
     @classmethod
