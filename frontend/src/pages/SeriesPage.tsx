@@ -38,6 +38,7 @@ import {
 import { countNoun, libraryStatus, publicationStatus, seriesCounts } from "../seriesStatus";
 import { workYears } from "../workYears";
 import { categoryLabel, seriesCategory } from "../seriesCategory";
+import { localEditionLabel } from "../localEdition";
 import type {
   CanonicalMetadata,
   ArtworkSelection,
@@ -565,6 +566,7 @@ export default function SeriesPage({ id }: { id: string }) {
     }
   }
 
+  const localEdition = localEditionLabel(manga.local_edition);
   const deletionNotice = (result: DeleteResult, subject: string): ActionNotice => {
     const bits: string[] = [];
     if (result.cleanup_pending) return { kind: "success", text: t("{subject}. Library cleanup will finish in the background.", { subject }) };
@@ -681,6 +683,13 @@ export default function SeriesPage({ id }: { id: string }) {
                   .filter((item) => item.name)
                   .map((item) => `${item.name}${item.type ? ` (${item.type})` : ""}`)
                   .join(" · ")}
+              </div>
+            ) : null}
+            {localEdition ? (
+              <div className="muted small">
+                {manga.local_edition?.url ? (
+                  <a href={manga.local_edition.url} target="_blank" rel="noreferrer">{localEdition}</a>
+                ) : localEdition}
               </div>
             ) : null}
             {authorEntities.length || displayAuthors.length ? (

@@ -168,6 +168,7 @@ def _aliases(series: dict[str, Any]) -> list[str]:
     seen = {str(series.get("title") or "").strip().casefold()}
     aliases = []
     for value in (
+        _dict(series.get("local_edition")).get("title"),
         metadata.get("display_title"),
         metadata.get("title"),
         *(metadata.get("alternate_titles") or []),
@@ -260,6 +261,7 @@ def library_item(series: dict[str, Any]) -> dict[str, Any] | None:
         "awaiting_completion": waiting,
         **gaps,
         "aliases": _aliases(series),
+        **({"local_edition": local} if (local := series.get("local_edition")) else {}),
         "added_at_micros": _micros(series.get("created_at")),
         "sort_year": _sort_year(series),
         "sort_author": _sort_author(series),

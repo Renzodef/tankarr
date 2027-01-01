@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS manga (
     metadata_title TEXT,
     title_override TEXT,
     authors_override_json TEXT,
+    local_edition_json TEXT,
     manual_metadata_json TEXT,
     description TEXT NOT NULL DEFAULT '',
     cover_url TEXT,
@@ -1393,6 +1394,7 @@ class Database:
             self._ensure_column(connection, "manga", "metadata_title", "TEXT")
             self._ensure_column(connection, "manga", "title_override", "TEXT")
             self._ensure_column(connection, "manga", "authors_override_json", "TEXT")
+            self._ensure_column(connection, "manga", "local_edition_json", "TEXT")
             self._ensure_column(
                 connection,
                 "source_failure",
@@ -2464,6 +2466,37 @@ class Database:
             if cursor.rowcount != 1:
                 raise KeyError(manga_id)
         return self.get_manga(manga_id)
+
+    def set_manga_local_edition(
+        self, manga_id: str, edition: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        """Persist the local edition recorded for a series; None forgets it."""
+
+        payload = json.dumps(edition, ensure_ascii=False) if edition else None
+        with self.connect() as connection:
+            cursor = connection.execute(
+                "UPDATE manga SET local_edition_json=?, updated_at=? WHERE id=?",
+                (payload, utc_now(), manga_id),
+            )
+            if cursor.rowcount != 1:
+                raise KeyError(manga_id)
+        return self.get_manga(manga_id)
+
+    def catalogue_titles(self, manga_id: str) -> dict[str, str]:
+        """The titles of a work by language, as MangaBaka lists them."""
+
+        with self.connect() as connection:
+            row = connection.execute(
+                """
+                SELECT json_extract(data_json, '$.localized_titles') AS titles
+                FROM metadata_source_record
+                WHERE manga_id=? AND entity_type IN ('work', 'series')
+                  AND source='mangabaka'
+                ORDER BY fetched_at DESC LIMIT 1
+                """,
+                (manga_id,),
+            ).fetchone()
+        return json.loads(row["titles"] or "{}") if row else {}
 
     def set_manga_metadata_title(
         self, manga_id: str, metadata_title: str | None
@@ -10631,6 +10664,10 @@ class Database:
         result["authors_overridden"] = bool(authors_override)
         result["source_authors"] = authors
         result["authors"] = authors_override or authors
+        raw_edition = result.pop("local_edition_json", None)
+        result["local_edition_override"] = (
+            json.loads(raw_edition) if raw_edition else None
+        )
         result["creator_links"] = json.loads(result.pop("creator_links_json", "[]"))
         result["available_languages"] = json.loads(
             result.pop("available_languages_json", "[]")

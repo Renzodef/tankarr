@@ -92,6 +92,7 @@ from tankarr.komga import KomgaClient
 from tankarr.languages import normalize_language_code
 from tankarr.library_reader import ReaderIndependentLibrary
 from tankarr.library_snapshot import changed_inputs, manga_revisions
+from tankarr.local_edition import local_edition
 from tankarr.logs import (
     apply_log_level,
     log_directory,
@@ -1399,6 +1400,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return [str(number) for number in finding.get("book_numbers") or []]
         return []
 
+    def shown_local_edition(item: dict, titles: dict[str, str]) -> dict | None:
+        return local_edition(
+            settings.local_edition_language,
+            series_title=str(item["title"]),
+            saved=item.get("local_edition_override"),
+            catalogue_titles=titles,
+        )
+
     def decorate_manga(item: dict) -> dict:
         item["author_entities"] = database.list_manga_authors(str(item["id"]))
         enriched = database.get_series_metadata(str(item["id"]))
@@ -1419,6 +1428,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         overrides = database.list_volume_monitor_overrides(str(item["id"]))
         item["volume_monitor_overrides"] = overrides
         item["publication_signals"] = database.publication_signals(str(item["id"]))
+        item["local_edition"] = shown_local_edition(
+            item, database.catalogue_titles(str(item["id"]))
+        )
         override_map = {entry["volume_key"]: entry["state"] for entry in overrides}
         chapter_index = item.get("chapter_index") or build_chapter_index(
             item,
@@ -1455,7 +1467,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         settings.data_dir / "cache" / "responses",
         settings.database_path,
         scope=json.dumps(
-            [str(settings.library_dir.resolve()), settings.preferred_unit]
+            [
+                str(settings.library_dir.resolve()),
+                settings.preferred_unit,
+                settings.local_edition_language,
+            ]
         ),
     )
     saved_library = response_snapshots.load("library")
@@ -1474,6 +1490,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         enriched = inputs["metadata"]
         metadata_data = attach_series_artwork(item, enriched)
         item["publication_signals"] = inputs["publication_signals"]
+        item["local_edition"] = shown_local_edition(item, inputs["catalogue_titles"])
         item["_unit_context"] = {
             "preferred": settings.preferred_unit,
             "indexer_volumes": inputs["indexer_volumes"],
@@ -1527,6 +1544,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 manga_id: (
                     *revision,
                     str(settings.preferred_unit),
+                    settings.local_edition_language,
                     ",".join(unindexed_volumes.get(manga_id, [])),
                 )
                 for manga_id, revision in manga_revisions(database).items()
@@ -1571,6 +1589,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             revision = (
                 *await run_revision(database.library_revision),
                 str(settings.preferred_unit),
+                settings.local_edition_language,
                 cache_time_revision(),
             )
             if (
@@ -1616,6 +1635,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         revision = (
             *await run_revision(database.library_revision),
             str(settings.preferred_unit),
+            settings.local_edition_language,
             cache_time_revision(),
         )
         cached_revision = library_cache.get("revision")
@@ -1756,6 +1776,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         manga["release_sources"] = database.list_release_sources(manga_id)
         manga["publication_signals"] = database.publication_signals(manga_id)
+        manga["local_edition"] = shown_local_edition(
+            manga, database.catalogue_titles(manga_id)
+        )
         manga["publication_pause"] = database.publication_pause(manga_id)
         manga["official_platforms"] = [
             platform
@@ -1797,6 +1820,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return (
             *await run_revision(database.manga_revision, manga_id),
             str(settings.preferred_unit),
+            settings.local_edition_language,
             str(settings.enforce_complete_volumes),
             repr(database.source_ranking),
             source_revision,
@@ -3698,6 +3722,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 database.set_manga_authors_override(
                     manga_id, None if chosen == "automatic" else list(chosen)
                 )
+            if "local_edition" in updates:
+                chosen = updates["local_edition"]
+                if chosen == "automatic":
+                    chosen = None
+                elif not (
+                    language := chosen.get("language")
+                    or settings.local_edition_language
+                ):
+                    raise ValueError(
+                        "Choose the language of local editions in Settings first"
+                    )
+                else:
+                    chosen = {**chosen, "language": language}
+                database.set_manga_local_edition(manga_id, chosen)
             if "series_unit" in updates:
                 chosen = updates["series_unit"]
                 if chosen == "automatic":

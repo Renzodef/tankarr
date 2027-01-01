@@ -72,6 +72,28 @@ A series keeps three titles:
 Changing the displayed title renames the series' folder and files and updates
 the metadata embedded in them.
 
+### Local editions
+
+A library often holds the English edition of a work that its reader knows by the
+title of a local publisher. Choose a language in Settings → Metadata → Local
+editions, and the series page and Tankarr Reader show that edition too. The app
+also finds the series by that title. It is off by default and never renames a
+series.
+
+- The title comes from MangaBaka. A title alone does not prove that a publisher
+  printed the work, so it is shown as a title, not as an edition.
+- Publisher, volumes, status and link are recorded for a series through the
+  API, by hand or by a script that reads a catalogue of that country:
+
+```bash
+curl -X PATCH -H "X-Api-Key: $KEY" -H "Content-Type: application/json" \
+  https://tankarr.example.com/api/manga/SERIES_ID \
+  -d '{"local_edition": {"title": "Le Titre", "publisher": "Éditeur", "volumes": 3, "status": "completed"}}'
+```
+
+`status` is `announced`, `ongoing`, `completed`, `hiatus` or `cancelled`. Only
+`title` is required. Send `{"local_edition": "automatic"}` to go back to the catalogue.
+
 ### Covers
 
 Tankarr collects cover candidates from the catalogue and from the mapped

@@ -165,6 +165,7 @@ def changed_inputs(
             "chapter_map": [],
             "releases": [],
             "publication_signals": {},
+            "catalogue_titles": {},
             "indexer_volumes": set(),
             "unobtainable_volumes": set(),
             "pending_volumes": set(),
@@ -231,7 +232,9 @@ def changed_inputs(
                 }
             )
         for row in connection.execute(
-            "SELECT manga_id, source, json_extract(data_json, '$.status') AS status "
+            "SELECT manga_id, source, json_extract(data_json, '$.status') AS status, "
+            "CASE WHEN source='mangabaka' "
+            "THEN json_extract(data_json, '$.localized_titles') END AS titles "
             f"FROM metadata_source_record WHERE manga_id IN ({placeholders}) "
             "AND entity_type IN ('work', 'series') "
             "AND source IN ('mangabaka', 'myanimelist', 'mangaupdates') "
@@ -242,6 +245,10 @@ def changed_inputs(
             if status:
                 inputs[str(row["manga_id"])]["publication_signals"][row["source"]] = (
                     status
+                )
+            if row["titles"]:
+                inputs[str(row["manga_id"])]["catalogue_titles"] = json.loads(
+                    row["titles"]
                 )
         for row in connection.execute(
             f"SELECT manga_id, volume FROM indexer_offer WHERE manga_id IN ({placeholders})",

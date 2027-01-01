@@ -657,6 +657,13 @@ const SECTIONS: SectionDef[] = [
         readOnly: true,
       },
       {
+        key: "local_edition_language",
+        label: msg("Local editions"),
+        hint: msg("Also show how each work is called and printed in this language, on the series page and in Tankarr Reader. Titles come from MangaBaka; publisher, volumes and status are recorded through the API. It never renames a series."),
+        kind: "select",
+        options: [["", msg("Off")], ...LANGUAGES.map(([code, name]): [string, string] => [code, name])],
+      },
+      {
         key: "metadata_refresh_interval_hours",
         advanced: true,
         label: msg("Refresh interval (hours)"),

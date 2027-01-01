@@ -66,6 +66,29 @@ class AddManualMangaRequest(BaseModel):
         return normalize_language_code(value)
 
 
+class LocalEditionRequest(BaseModel):
+    """The same work as printed by a publisher of the reader's own country."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # The language chosen in Settings when left out.
+    language: str | None = Field(default=None, min_length=2, max_length=16)
+    title: ManualText
+    publisher: ManualText | None = None
+    volumes: int | None = Field(default=None, ge=1, le=10_000, strict=True)
+    status: (
+        Literal["announced", "ongoing", "completed", "hiatus", "cancelled"] | None
+    ) = None
+    url: str | None = Field(default=None, max_length=500, pattern=r"^https?://\S+$")
+
+    @field_validator("language")
+    @classmethod
+    def normalize_language(cls, value: str | None) -> str | None:
+        from tankarr.languages import normalize_language_code
+
+        return normalize_language_code(value) if value else None
+
+
 class UpdateMangaRequest(BaseModel):
     preferred_language: str | None = Field(default=None, min_length=2, max_length=16)
     monitor_mode: MonitorMode | None = None
@@ -86,6 +109,8 @@ class UpdateMangaRequest(BaseModel):
     authors_override: list[str] | Literal["automatic"] | None = Field(
         default=None, max_length=20
     )
+    # The local edition of the work, or "automatic" for the catalogue's title.
+    local_edition: LocalEditionRequest | Literal["automatic"] | None = None
     # The kind of work chosen by hand when the catalogue gets it wrong.
     # ``null`` or "automatic" clears it and the catalogue decides again.
     category_override: SeriesCategory | Literal["automatic"] | None = None
