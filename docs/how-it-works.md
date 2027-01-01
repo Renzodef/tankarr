@@ -78,8 +78,9 @@ Tankarr collects cover candidates from the catalogue and from the mapped
 sources, and prefers the catalogue's cover unless it is unusable. **Choose
 cover** on the series page pins any candidate or returns to automatic, and the
 choice survives refreshes. The selected image is rendered as a 1000×1500 RGB
-JPEG of at most 900 KB, scaled to fit without stretching or cropping, and
-published as `cover.jpg` in the series folder, as a poster next to each book
+JPEG of at most 900 KB that fills the frame without stretching: up to 13% of
+the longer side is cropped, and a cover of a very different shape stays whole
+over its own blurred edges. It is published as `cover.jpg` in the series folder, as a poster next to each book
 (`Book name.cbz` gets `Book name.jpg`) and to a managed Komga or Stump.
 
 The series audit and `GET /api/metadata/audit` report missing Reader artwork

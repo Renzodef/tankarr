@@ -2041,5 +2041,7 @@
   "Books without a chapter index: {volumes}.": "Libri senza indice dei capitoli: {volumes}.",
   "{count} missing + index": "{count} mancanti + indice",
   "Index missing": "Indice mancante",
-  "The books themselves are imported; only their chapter navigation is missing.": "I libri sono già importati; manca solo la navigazione per capitoli."
+  "The books themselves are imported; only their chapter navigation is missing.": "I libri sono già importati; manca solo la navigazione per capitoli.",
+  "Java Metaspace (MiB)": "Metaspace di Java (MiB)",
+  "Memory for Java class metadata (128–1024). The default is 384 MiB; increase it if the managed server reports a Metaspace OutOfMemoryError.": "Memoria per i metadati delle classi Java (128–1024). Il valore predefinito è 384 MiB: aumentalo se il server gestito segnala un OutOfMemoryError di Metaspace."
 }

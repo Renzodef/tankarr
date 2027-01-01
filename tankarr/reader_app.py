@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from tankarr import fastjson
+from tankarr.artwork_thumbnails import ARTWORK_THUMBNAIL_VERSION
 from tankarr.config import Settings
 from tankarr.database import Database
 from tankarr.native_reader import (
@@ -83,6 +84,21 @@ def _dict(value: object) -> dict[str, Any]:
 
 def _revision(value: object) -> str | None:
     return value if isinstance(value, str) and _SHA256.fullmatch(value) else None
+
+
+def _cover_revision(value: object) -> str | None:
+    """Name a cover as the app receives it.
+
+    The app keeps covers until their revision changes, so a new rendering of
+    the same artwork needs a new name.
+    """
+
+    digest = _revision(value)
+    if digest is None:
+        return None
+    return hashlib.sha256(
+        f"{digest}:thumbnail:{ARTWORK_THUMBNAIL_VERSION}".encode()
+    ).hexdigest()
 
 
 def _micros(value: object) -> int | None:
@@ -227,7 +243,7 @@ def library_item(series: dict[str, Any]) -> dict[str, Any] | None:
     wanted = mode in {"all", "future", "existing"} and gaps["missing_count"]
     if not owned and not waiting and not wanted:
         return None
-    revision = _revision(series.get("artwork_sha256"))
+    revision = _cover_revision(series.get("artwork_sha256"))
     return {
         "id": series["id"],
         "title": str(series.get("title") or ""),

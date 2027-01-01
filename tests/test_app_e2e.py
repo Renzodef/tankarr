@@ -15,6 +15,7 @@ from PIL import Image
 
 from tankarr.app import create_app
 from tankarr.archive import validate_cbz
+from tankarr.artwork_thumbnails import ARTWORK_THUMBNAIL_VERSION
 from tankarr.config import Settings
 from tankarr.naming import final_library_path
 
@@ -133,7 +134,9 @@ def test_artwork_candidate_api_persists_choice_and_serves_versioned_image(
         assert thumbnail.status_code == 200
         assert thumbnail.headers["content-type"].startswith("image/webp")
         assert thumbnail.headers["cache-control"].endswith("immutable")
-        assert thumbnail.headers["etag"].endswith('thumb-w320-v1"')
+        assert thumbnail.headers["etag"].endswith(
+            f'thumb-w320-v{ARTWORK_THUMBNAIL_VERSION}"'
+        )
         with Image.open(BytesIO(thumbnail.content)) as resized:
             assert resized.format == "WEBP"
             assert resized.size == (320, 480)

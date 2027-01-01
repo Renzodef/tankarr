@@ -179,7 +179,7 @@ test("Activity requests a 64-pixel thumbnail instead of the original series cove
   await page.goto("/#/activity");
   const cover = page.locator("img.queue-series-cover");
   await expect(cover).toBeVisible();
-  await expect(cover).toHaveAttribute("src", "/api/metadata/artwork/browser-042/series/thumbnail/64?rev=fixture");
+  await expect(cover).toHaveAttribute("src", "/api/metadata/artwork/browser-042/series/thumbnail/64?rev=fixture&r=2");
   await expect.poll(() => cover.evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0)).toBe(true);
   expect(images).toEqual(["/api/metadata/artwork/browser-042/series/thumbnail/64"]);
 });
