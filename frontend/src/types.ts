@@ -7,7 +7,7 @@ export type LocalEdition = {
   title: string;
   publisher?: string;
   volumes?: number;
-  status?: "ongoing" | "completed" | "hiatus" | "cancelled";
+  status?: "announced" | "ongoing" | "completed" | "hiatus" | "cancelled";
   url?: string;
   source: "manual" | "catalogue";
 };

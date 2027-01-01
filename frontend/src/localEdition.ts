@@ -3,6 +3,7 @@ import { msg, t, tn } from "./i18n";
 import type { LocalEdition } from "./types";
 
 const STATUS_LABELS: Record<NonNullable<LocalEdition["status"]>, string> = {
+  announced: msg("Announced"),
   ongoing: msg("Continuing"),
   completed: msg("Ended"),
   hiatus: msg("Hiatus"),

@@ -76,7 +76,9 @@ class LocalEditionRequest(BaseModel):
     title: ManualText
     publisher: ManualText | None = None
     volumes: int | None = Field(default=None, ge=1, le=10_000, strict=True)
-    status: Literal["ongoing", "completed", "hiatus", "cancelled"] | None = None
+    status: (
+        Literal["announced", "ongoing", "completed", "hiatus", "cancelled"] | None
+    ) = None
     url: str | None = Field(default=None, max_length=500, pattern=r"^https?://\S+$")
 
     @field_validator("language")

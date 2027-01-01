@@ -95,6 +95,8 @@ def test_record_show_search_and_forget_an_edition(tmp_path: Path):
         assert shown["local_edition"] == expected
         assert "Il titolo" in shown["aliases"]
 
+        announced = record({"title": "x", "status": "announced"})
+        assert announced.json()["local_edition"]["status"] == "announced"
         assert record({"title": "x", "status": "unknown"}).status_code == 422
         assert record({"title": "x", "url": "javascript:alert(1)"}).status_code == 422
         assert record("automatic").json()["local_edition"]["source"] == "catalogue"

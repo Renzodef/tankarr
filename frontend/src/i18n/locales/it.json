@@ -2042,6 +2042,7 @@
   "{count} missing + index": "{count} mancanti + indice",
   "Index missing": "Indice mancante",
   "The books themselves are imported; only their chapter navigation is missing.": "I libri sono già importati; manca solo la navigazione per capitoli.",
+  "Announced": "Annunciata",
   "Cancelled": "Interrotto",
   "Title in {language}: {title}": "Titolo ({language}): {title}",
   "Edition in {language}: {details}": "Edizione ({language}): {details}",

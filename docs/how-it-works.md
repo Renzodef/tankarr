@@ -91,8 +91,8 @@ curl -X PATCH -H "X-Api-Key: $KEY" -H "Content-Type: application/json" \
   -d '{"local_edition": {"title": "Le Titre", "publisher": "Éditeur", "volumes": 3, "status": "completed"}}'
 ```
 
-`status` is `ongoing`, `completed`, `hiatus` or `cancelled`. Only `title` is
-required. Send `{"local_edition": "automatic"}` to go back to the catalogue.
+`status` is `announced`, `ongoing`, `completed`, `hiatus` or `cancelled`. Only
+`title` is required. Send `{"local_edition": "automatic"}` to go back to the catalogue.
 
 ### Covers
 
