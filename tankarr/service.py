@@ -16,6 +16,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
+from functools import partial
 from itertools import chain
 from pathlib import Path
 from threading import Lock
@@ -1783,11 +1784,16 @@ class TankarrService:
                 current.get("metadata_title") or current.get("source_title") or ""
             )
             next_override = None if normalized == automatic_title else normalized
-            return self._apply_series_title_state_locked(
-                current,
-                metadata_title=current.get("metadata_title"),
-                title_override=next_override,
-                publish_metadata=True,
+            # Moving and rewriting the files of a long series takes minutes: in a
+            # worker thread the other requests are still answered meanwhile.
+            return await self._finish_import_thread(
+                partial(
+                    self._apply_series_title_state_locked,
+                    current,
+                    metadata_title=current.get("metadata_title"),
+                    title_override=next_override,
+                    publish_metadata=True,
+                )
             )
 
     async def apply_metadata_title(
@@ -1801,11 +1807,14 @@ class TankarrService:
         async with self._mutation_lock:
             self.assert_mutations_allowed()
             current = self.database.get_manga(manga_id)
-            return self._apply_series_title_state_locked(
-                current,
-                metadata_title=normalized,
-                title_override=current.get("title_override"),
-                publish_metadata=False,
+            return await self._finish_import_thread(
+                partial(
+                    self._apply_series_title_state_locked,
+                    current,
+                    metadata_title=normalized,
+                    title_override=current.get("title_override"),
+                    publish_metadata=False,
+                )
             )
 
     def _apply_series_title_state_locked(

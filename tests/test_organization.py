@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import threading
 import zipfile
 from pathlib import Path
 
@@ -292,6 +294,72 @@ async def test_manual_title_remains_visible_when_canonical_metadata_title_change
     assert stored["title_source"] == "manual"
     assert stored["title_overridden"] is True
     assert manual_path.exists()
+
+
+def hold_library_files(service: TankarrService, monkeypatch: pytest.MonkeyPatch):
+    """Stop the file work of a title change until the event loop lets it go on."""
+
+    entered, release = threading.Event(), threading.Event()
+    organize = service._organize_library_files
+
+    def held(*args, **kwargs):
+        entered.set()
+        if not release.wait(5):
+            raise AssertionError("the file work blocked the event loop")
+        return organize(*args, **kwargs)
+
+    monkeypatch.setattr(service, "_organize_library_files", held)
+    return entered, release
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["rename_manga", "apply_metadata_title"])
+async def test_series_title_change_keeps_the_event_loop_free(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, method: str
+):
+    database, service, _ = make_service(tmp_path)
+    manga_data, chapter_data, old_path, _ = add_legacy_download(database, service)
+    entered, release = hold_library_files(service, monkeypatch)
+
+    change = asyncio.create_task(
+        getattr(service, method)(manga_data["id"], "Renamed Series")
+    )
+    while not entered.is_set() and not change.done():
+        await asyncio.sleep(0.01)
+    assert not change.done()
+    assert service._mutation_lock.locked()
+    release.set()
+    result = await change
+
+    assert result["organization"]["moved"] == 1
+    assert not old_path.exists()
+    assert Path(database.get_chapter(chapter_data["id"])["library_path"]).exists()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_series_rename_finishes_before_it_frees_the_library(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    database, service, _ = make_service(tmp_path)
+    manga_data, chapter_data, old_path, _ = add_legacy_download(database, service)
+    entered, release = hold_library_files(service, monkeypatch)
+
+    change = asyncio.create_task(
+        service.rename_manga(manga_data["id"], "Renamed Series")
+    )
+    while not entered.is_set() and not change.done():
+        await asyncio.sleep(0.01)
+    change.cancel()
+    await asyncio.sleep(0.05)
+    assert service._mutation_lock.locked()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await change
+
+    assert not service._mutation_lock.locked()
+    assert database.get_manga(manga_data["id"])["title"] == "Renamed Series"
+    assert not old_path.exists()
+    assert Path(database.get_chapter(chapter_data["id"])["library_path"]).exists()
 
 
 @pytest.mark.asyncio
