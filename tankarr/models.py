@@ -2,7 +2,14 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 from tankarr.series_category import SeriesCategory
 
@@ -67,13 +74,16 @@ class AddManualMangaRequest(BaseModel):
 
 
 class LocalEditionRequest(BaseModel):
-    """The same work as printed by a publisher of the reader's own country."""
+    """The same work as printed, or not, in the reader's own country."""
 
     model_config = ConfigDict(extra="forbid")
 
     # The language chosen in Settings when left out.
     language: str | None = Field(default=None, min_length=2, max_length=16)
-    title: ManualText
+    # False when nobody printed the work there. A title and a link can still
+    # say how a catalogue of that country calls it.
+    printed: bool | None = None
+    title: ManualText | None = None
     publisher: ManualText | None = None
     volumes: int | None = Field(default=None, ge=1, le=10_000, strict=True)
     status: (
@@ -87,6 +97,15 @@ class LocalEditionRequest(BaseModel):
         from tankarr.languages import normalize_language_code
 
         return normalize_language_code(value) if value else None
+
+    @model_validator(mode="after")
+    def check_edition(self) -> LocalEditionRequest:
+        if self.printed is not False:
+            if not self.title:
+                raise ValueError("title is required for a printed edition")
+        elif self.publisher or self.volumes or self.status:
+            raise ValueError("publisher, volumes and status describe a printed edition")
+        return self
 
 
 class UpdateMangaRequest(BaseModel):

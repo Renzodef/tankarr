@@ -22,13 +22,17 @@ def local_edition(
 
     ``saved`` is the answer somebody recorded for this series. A title from
     the catalogue comes second: it says how the work is called, not that a
-    publisher printed it.
+    publisher printed it. An answer can say the same: with ``printed`` false
+    it is a title at most, and without one nothing is shown.
     """
 
     if not language:
         return None
     if saved and saved.get("language") == language:
-        return {**saved, "source": "manual"}
+        shown = {key: value for key, value in saved.items() if key != "printed"}
+        if saved.get("printed") is not False:
+            return {**shown, "source": "manual"}
+        return {**shown, "source": "catalogue"} if shown.get("title") else None
     title = str((catalogue_titles or {}).get(language) or "").strip()
     if not title or title.casefold() == series_title.strip().casefold():
         return None

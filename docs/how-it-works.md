@@ -94,6 +94,11 @@ curl -X PATCH -H "X-Api-Key: $KEY" -H "Content-Type: application/json" \
 `status` is `announced`, `ongoing`, `completed`, `hiatus` or `cancelled`. Only
 `title` is required. Send `{"local_edition": "automatic"}` to go back to the catalogue.
 
+When nobody printed the work in that country, send
+`{"local_edition": {"printed": false}}` and nothing is shown, not even the
+catalogue's title. Add `title` and `url` to show them as a title, not as an
+edition.
+
 ### Covers
 
 Tankarr collects cover candidates from the catalogue and from the mapped

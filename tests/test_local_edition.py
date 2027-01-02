@@ -29,6 +29,16 @@ SAVED = {"language": "it", "title": "Il titolo", "publisher": "Editore", "volume
         ("fr", SAVED, {"fr": "Titre"}, ("Titre", "catalogue")),
         # The same name twice tells nothing.
         ("it", None, {"it": "work"}, None),
+        # Nobody printed it there: the catalogue's title is not shown either.
+        ("it", {"language": "it", "printed": False}, {"it": "Titolo"}, None),
+        ("fr", {"language": "it", "printed": False}, {"fr": "T"}, ("T", "catalogue")),
+        # Known by a title, never printed: shown as a title, not as an edition.
+        (
+            "it",
+            {"language": "it", "printed": False, "title": "Il titolo"},
+            {"it": "Titolo"},
+            ("Il titolo", "catalogue"),
+        ),
     ],
 )
 def test_what_is_shown(language, saved, titles, expected):
@@ -99,6 +109,21 @@ def test_record_show_search_and_forget_an_edition(tmp_path: Path):
         assert announced.json()["local_edition"]["status"] == "announced"
         assert record({"title": "x", "status": "unknown"}).status_code == 422
         assert record({"title": "x", "url": "javascript:alert(1)"}).status_code == 422
+
+        assert record({"publisher": "Editore"}).status_code == 422
+        assert record({"printed": False, "publisher": "Editore"}).status_code == 422
+        card_url = "https://example.com/card"
+        named = record({"printed": False, "title": "Il titolo", "url": card_url})
+        assert named.json()["local_edition"] == {
+            "language": "it",
+            "title": "Il titolo",
+            "url": card_url,
+            "source": "catalogue",
+        }
+        assert record({"printed": False}).json()["local_edition"] is None
+        assert card()["local_edition"] is None
+        assert "local_edition" not in library_item(card())
+
         assert record("automatic").json()["local_edition"]["source"] == "catalogue"
 
         settings.local_edition_language = ""
